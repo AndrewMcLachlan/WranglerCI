@@ -173,12 +173,12 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
         var cached = await TryGetFromCache<PullRequestModel>(cacheKey, cancellationToken);
         if (cached is not null) return cached;
 
-        var pullRequests = (await FetchRepoPullRequestsAsync(owner, repo, filter, cancellationToken)).ToList();
-        await TryCache(cacheKey, pullRequests, cancellationToken, PullRequestCacheLifetime);
+        var (pullRequests, statusesRead) = await FetchRepoPullRequestsAsync(owner, repo, filter, cancellationToken);
+        if (statusesRead) await TryCache(cacheKey, pullRequests, cancellationToken, PullRequestCacheLifetime);
         return pullRequests;
     }
 
-    private async Task<IEnumerable<PullRequestModel>> FetchRepoPullRequestsAsync(string owner, string repo, PullRequestFilter filter, CancellationToken cancellationToken)
+    private async Task<(List<PullRequestModel> PullRequests, bool StatusesRead)> FetchRepoPullRequestsAsync(string owner, string repo, PullRequestFilter filter, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -187,14 +187,14 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
             var prs = await OctoCall(() => gitHubClient.PullRequest.GetAllForRepository(owner, repo, new PullRequestRequest { State = ItemStateFilter.Open }), cancellationToken);
 
             var filtered = prs.Where(pr => filter.Matches(pr.User.Login, pr.User.Type == AccountType.Bot, [.. (pr.Assignees ?? []).Select(a => a.Login)])).ToList();
-            if (filtered.Count == 0) return [];
+            if (filtered.Count == 0) return ([], true);
 
             var statuses = await GetPullRequestStatusesAsync(owner, repo, cancellationToken);
             var viewer = httpContextAccessor.HttpContext?.Session.GetString(SessionKeys.User);
 
-            return filtered.Select(pr =>
+            return (filtered.Select(pr =>
             {
-                var status = statuses.GetValueOrDefault(pr.Number);
+                var status = statuses?.GetValueOrDefault(pr.Number);
                 var isOwn = String.Equals(pr.User.Login, viewer, StringComparison.OrdinalIgnoreCase);
 
                 return new PullRequestModel
@@ -219,7 +219,7 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
                     AutoMerge = status?.AutoMerge ?? false,
                     Labels = [.. pr.Labels.Select(l => new PullRequestLabel { Name = l.Name, Color = l.Color })],
                 };
-            }).ToList();
+            }).ToList(), statuses is not null);
         }
         finally
         {
@@ -227,7 +227,7 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
         }
     }
 
-    private async Task<IReadOnlyDictionary<int, PullRequestStatus>> GetPullRequestStatusesAsync(string owner, string repo, CancellationToken cancellationToken)
+    private async Task<IReadOnlyDictionary<int, PullRequestStatus>?> GetPullRequestStatusesAsync(string owner, string repo, CancellationToken cancellationToken)
     {
         try
         {
@@ -247,7 +247,7 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Could not read pull request statuses for {Owner}/{Repo}", owner, repo);
-            return new Dictionary<int, PullRequestStatus>();
+            return null;
         }
     }
 
