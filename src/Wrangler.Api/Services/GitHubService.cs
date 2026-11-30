@@ -1,5 +1,6 @@
 ﻿using System.Net;
 using System.Text.Json;
+using Asm.Wrangler.Api.Serialisation;
 using Microsoft.Extensions.Caching.Distributed;
 using Octokit;
 
@@ -7,6 +8,19 @@ namespace Asm.Wrangler.Api.Services;
 
 internal abstract class GitHubService(IDistributedCache cache, ILogger logger)
 {
+    internal static readonly JsonSerializerOptions CacheJsonOptions = new()
+    {
+        Converters =
+        {
+            new StringEnumJsonConverter<WorkflowState>(),
+            new StringEnumJsonConverter<WorkflowRunStatus>(),
+            new StringEnumJsonConverter<WorkflowRunConclusion>(),
+            new StringEnumJsonConverter<ItemState>(),
+            new StringEnumJsonConverter<RepositoryVisibility>(),
+            new StringEnumJsonConverter<MergeableState>(),
+        },
+    };
+
     protected static async Task<T> OctoCall<T>(Func<Task<T>> operation, CancellationToken cancellationToken, int maxAttempts = 4)
     {
         const int baseMs = 250;
@@ -89,7 +103,7 @@ internal abstract class GitHubService(IDistributedCache cache, ILogger logger)
             if (String.IsNullOrEmpty(cachedJson))
                 return null;
 
-            return JsonSerializer.Deserialize<IEnumerable<T>>(cachedJson);
+            return JsonSerializer.Deserialize<IEnumerable<T>>(cachedJson, CacheJsonOptions);
         }
         catch (JsonException)
         {
@@ -108,7 +122,7 @@ internal abstract class GitHubService(IDistributedCache cache, ILogger logger)
     {
         try
         {
-            var json = JsonSerializer.Serialize(workflows);
+            var json = JsonSerializer.Serialize(workflows, CacheJsonOptions);
             await cache.SetStringAsync(cacheKey, json, new DistributedCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = lifetime ?? TimeSpan.FromMinutes(30)

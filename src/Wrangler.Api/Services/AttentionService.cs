@@ -1,5 +1,6 @@
 using Asm.Wrangler.Api.Models.Attention;
 using Asm.Wrangler.Api.Queries;
+using Asm.Wrangler.Api.Webhooks;
 using Microsoft.Extensions.Caching.Distributed;
 using Octokit;
 
@@ -18,8 +19,12 @@ internal class AttentionService(
     ISecurityAlertsService securityAlertsService,
     IHttpContextAccessor httpContextAccessor,
     IDistributedCache cache,
+    ICacheKeyService cacheKeyService,
+    IRepoVersionService versions,
     ILogger<AttentionService> logger) : GitHubService(cache, logger), IAttentionService
 {
+    internal static readonly TimeSpan WorkflowFailuresCacheLifetime = TimeSpan.FromMinutes(2);
+
     private readonly SemaphoreSlim _gate = new(8);
 
     public async Task<IEnumerable<AttentionItem>> GetAttentionItemsAsync(Attention request, CancellationToken cancellationToken)
@@ -79,6 +84,19 @@ internal class AttentionService(
 
     private async Task<IEnumerable<AttentionItem>> GetWorkflowFailuresAsync(string owner, string repo, string defaultBranch, CancellationToken cancellationToken)
     {
+        var runsVersion = await versions.GetVersionAsync(owner, repo, RepoDataKind.WorkflowRuns, cancellationToken);
+        var cacheKey = cacheKeyService.GetCacheKey($"gh:attention-failures:{owner}/{repo}:{defaultBranch}:r{runsVersion}");
+
+        var cached = await TryGetFromCache<AttentionItem>(cacheKey, cancellationToken);
+        if (cached is not null) return cached;
+
+        var failures = await FetchWorkflowFailuresAsync(owner, repo, defaultBranch, cancellationToken);
+        await TryCache(cacheKey, failures, cancellationToken, WorkflowFailuresCacheLifetime);
+        return failures;
+    }
+
+    private async Task<List<AttentionItem>> FetchWorkflowFailuresAsync(string owner, string repo, string defaultBranch, CancellationToken cancellationToken)
+    {
         WorkflowsResponse workflows;
         await _gate.WaitAsync(cancellationToken);
         try
@@ -96,12 +114,20 @@ internal class AttentionService(
         // runs aren't "needs my attention" material.
         var runTasks = workflows.Workflows.Select(async workflow =>
         {
-            await Jitter(cancellationToken);
-
-            var runs = await OctoCall(() => gitHubClient.Actions.Workflows.Runs.ListByWorkflow(
-                owner, repo, workflow.Id,
-                new Octokit.WorkflowRunsRequest { Branch = defaultBranch },
-                new ApiOptions { PageCount = 1, PageSize = 1, StartPage = 1 }), cancellationToken);
+            WorkflowRunsResponse runs;
+            await _gate.WaitAsync(cancellationToken);
+            try
+            {
+                await Jitter(cancellationToken);
+                runs = await OctoCall(() => gitHubClient.Actions.Workflows.Runs.ListByWorkflow(
+                    owner, repo, workflow.Id,
+                    new Octokit.WorkflowRunsRequest { Branch = defaultBranch },
+                    new ApiOptions { PageCount = 1, PageSize = 1, StartPage = 1 }), cancellationToken);
+            }
+            finally
+            {
+                _gate.Release();
+            }
 
             var latest = runs.WorkflowRuns.FirstOrDefault();
             if (latest is null) return null;
@@ -129,7 +155,7 @@ internal class AttentionService(
         });
 
         var results = await Task.WhenAll(runTasks);
-        return results.Where(r => r is not null).Cast<AttentionItem>();
+        return [.. results.Where(r => r is not null).Cast<AttentionItem>()];
     }
 
     private async Task<IEnumerable<AttentionItem>> GetPullRequestReviewsAsync(string owner, string repo, string? currentUser, CancellationToken cancellationToken)

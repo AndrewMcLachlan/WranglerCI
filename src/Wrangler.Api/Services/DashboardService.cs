@@ -3,6 +3,7 @@ using System.Text.Json;
 using Asm.Wrangler.Api.Models;
 using Asm.Wrangler.Api.Models.Dashboard;
 using Asm.Wrangler.Api.Queries;
+using Asm.Wrangler.Api.Webhooks;
 using Microsoft.Extensions.Caching.Distributed;
 using Octokit;
 
@@ -55,8 +56,10 @@ public interface IDashboardService
     Task<IEnumerable<WorkflowRunModel>> GetLastRunsAsync(string owner, string repo, long workflowId, int perPage, IEnumerable<string> branches, CancellationToken cancellationToken);
 }
 
-internal class DashboardService(IGitHubClient gitHubClient, IDistributedCache cache, ICacheKeyService cacheKeyService, ILogger<SettingsService> logger) : GitHubService(cache, logger), IDashboardService
+internal class DashboardService(IGitHubClient gitHubClient, IDistributedCache cache, ICacheKeyService cacheKeyService, IRepoVersionService versions, ILogger<SettingsService> logger) : GitHubService(cache, logger), IDashboardService
 {
+    internal static readonly TimeSpan RunsCacheLifetime = TimeSpan.FromMinutes(2);
+
     private readonly SemaphoreSlim _gate = new(8);
 
     public async Task<IEnumerable<RepositoryModel>> GetWorkflowsAsync(Workflows request, CancellationToken cancellationToken)
@@ -223,6 +226,19 @@ internal class DashboardService(IGitHubClient gitHubClient, IDistributedCache ca
 
     public async Task<IEnumerable<WorkflowRunModel>> GetLastRunsAsync(string owner, string repo, long workflowId, int perPage, string? branch, CancellationToken cancellationToken)
     {
+        var runsVersion = await versions.GetVersionAsync(owner, repo, RepoDataKind.WorkflowRuns, cancellationToken);
+        var cacheKey = cacheKeyService.GetCacheKey($"gh:runs:{owner}/{repo}:{workflowId}:{branch}:{perPage}:r{runsVersion}");
+
+        var cached = await TryGetFromCache<WorkflowRunModel>(cacheKey, cancellationToken);
+        if (cached is not null) return cached;
+
+        var runs = await FetchLastRunsAsync(owner, repo, workflowId, perPage, branch, cancellationToken);
+        await TryCache(cacheKey, runs, cancellationToken, RunsCacheLifetime);
+        return runs;
+    }
+
+    private async Task<List<WorkflowRunModel>> FetchLastRunsAsync(string owner, string repo, long workflowId, int perPage, string? branch, CancellationToken cancellationToken)
+    {
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -242,7 +258,7 @@ internal class DashboardService(IGitHubClient gitHubClient, IDistributedCache ca
                         StartPage = 1,
                     }), cancellationToken);
 
-            return response.WorkflowRuns.Select(wr => new WorkflowRunModel()
+            return [.. response.WorkflowRuns.Select(wr => new WorkflowRunModel()
             {
                 Id = wr.Id,
                 WorkflowId = wr.WorkflowId,
@@ -256,7 +272,7 @@ internal class DashboardService(IGitHubClient gitHubClient, IDistributedCache ca
                 Status = wr.Status,
                 TriggeringActor = wr.TriggeringActor?.Name ?? wr.TriggeringActor?.Login,
                 UpdatedAt = wr.UpdatedAt,
-            });
+            })];
         }
         finally { _gate.Release(); }
     }
