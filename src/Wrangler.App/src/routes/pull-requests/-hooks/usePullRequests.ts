@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useSelectedRepositories } from "../../settings/-hooks/useSelectedRepositories";
 import { usePrAuthors } from "./usePrAuthors";
 import { postPullRequests } from "../../../api";
@@ -22,6 +22,13 @@ export type PullRequestScope = "all" | "mine" | "bots";
 export const isPullRequestScope = (value: unknown): value is PullRequestScope =>
   value === "all" || value === "mine" || value === "bots";
 
+const scopeOf = (queryKey: readonly unknown[]): PullRequestScope => isPullRequestScope(queryKey[2]) ? queryKey[2] : "all";
+
+/** Keeps the previous list on screen while the next one loads, but only within a tab: another tab's pull requests are never shown as this one's. */
+export const keepWithinScope = (scope: PullRequestScope) =>
+  <T>(previousData: T | undefined, previousQuery: { queryKey: readonly unknown[] } | undefined) =>
+    previousQuery && scopeOf(previousQuery.queryKey) === scope ? previousData : undefined;
+
 export const usePullRequests = (scope: PullRequestScope = "all") => {
 
   const { data: selectedRepositories } = useSelectedRepositories();
@@ -36,6 +43,6 @@ export const usePullRequests = (scope: PullRequestScope = "all") => {
     enabled: repositories.length > 0,
     // The author filter is part of the query key, so every change to it lands
     // on an empty cache entry: without this the list blanks while it refetches.
-    placeholderData: keepPreviousData,
+    placeholderData: keepWithinScope(scope),
   });
 }
