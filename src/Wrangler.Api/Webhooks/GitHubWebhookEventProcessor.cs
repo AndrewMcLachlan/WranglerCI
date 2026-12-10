@@ -8,6 +8,7 @@ using Octokit.Webhooks.Events.DeploymentReview;
 using Octokit.Webhooks.Events.Installation;
 using Octokit.Webhooks.Events.InstallationRepositories;
 using Octokit.Webhooks.Events.PullRequest;
+using Octokit.Webhooks.Events.PullRequestReview;
 using Octokit.Webhooks.Events.PullRequestReviewComment;
 using Octokit.Webhooks.Events.PullRequestReviewThread;
 using Octokit.Webhooks.Events.WorkflowRun;
@@ -100,6 +101,15 @@ internal sealed class GitHubWebhookEventProcessor(
         }
     }
 
+    protected override async ValueTask ProcessPullRequestReviewWebhookAsync(WebhookHeaders headers, PullRequestReviewEvent pullRequestReviewEvent, PullRequestReviewAction action, CancellationToken cancellationToken = default)
+    {
+        if (!await ClaimAsync(headers, cancellationToken)) return;
+        var (owner, repo) = RepoOf(pullRequestReviewEvent.Repository);
+        logger.LogInformation("pull_request_review.{Action} {Owner}/{Repo} #{Number}", pullRequestReviewEvent.Action, owner, repo, pullRequestReviewEvent.PullRequest.Number);
+        await BumpAsync(owner, repo, RepoDataKind.Pulls, cancellationToken);
+        Broadcast("pull_request_review", owner, repo, headers, pullRequestNumber: (int)pullRequestReviewEvent.PullRequest.Number);
+    }
+
     protected override async ValueTask ProcessPullRequestReviewThreadWebhookAsync(WebhookHeaders headers, PullRequestReviewThreadEvent pullRequestReviewThreadEvent, PullRequestReviewThreadAction action, CancellationToken cancellationToken = default)
     {
         if (!await ClaimAsync(headers, cancellationToken)) return;
@@ -125,7 +135,7 @@ internal sealed class GitHubWebhookEventProcessor(
         logger.LogInformation("check_run.{Action} {Owner}/{Repo} name={Name}", checkRunEvent.Action, owner, repo, checkRunEvent.CheckRun.Name);
         await BumpAsync(owner, repo, RepoDataKind.Checks, cancellationToken);
         await BumpAsync(owner, repo, RepoDataKind.WorkflowRuns, cancellationToken);
-        Broadcast("check_run", owner, repo, headers);
+        Broadcast("check_run", owner, repo, headers, headSha: checkRunEvent.CheckRun.HeadSha);
     }
 
     protected override async ValueTask ProcessCheckSuiteWebhookAsync(WebhookHeaders headers, CheckSuiteEvent checkSuiteEvent, CheckSuiteAction action, CancellationToken cancellationToken = default)
@@ -135,7 +145,7 @@ internal sealed class GitHubWebhookEventProcessor(
         logger.LogInformation("check_suite.{Action} {Owner}/{Repo} id={Id}", checkSuiteEvent.Action, owner, repo, checkSuiteEvent.CheckSuite.Id);
         await BumpAsync(owner, repo, RepoDataKind.Checks, cancellationToken);
         await BumpAsync(owner, repo, RepoDataKind.WorkflowRuns, cancellationToken);
-        Broadcast("check_suite", owner, repo, headers);
+        Broadcast("check_suite", owner, repo, headers, headSha: checkSuiteEvent.CheckSuite.HeadSha);
     }
 
     // A run that reaches an environment with required reviewers pauses without any workflow_run
@@ -152,7 +162,7 @@ internal sealed class GitHubWebhookEventProcessor(
         Broadcast("deployment_review", owner, repo, headers, runId: (long?)deploymentReviewEvent.WorkflowRun?.Id, action: deploymentReviewEvent.Action);
     }
 
-    private void Broadcast(string type, string? owner, string? repo, WebhookHeaders headers, long? workflowId = null, long? runId = null, int? pullRequestNumber = null, WorkflowRunModel? run = null, PullRequestEventData? pullRequest = null, string? action = null)
+    private void Broadcast(string type, string? owner, string? repo, WebhookHeaders headers, long? workflowId = null, long? runId = null, int? pullRequestNumber = null, WorkflowRunModel? run = null, PullRequestEventData? pullRequest = null, string? action = null, string? headSha = null)
     {
         if (String.IsNullOrEmpty(owner) || String.IsNullOrEmpty(repo)) return;
         broadcaster.Publish(new GitHubEvent
@@ -164,6 +174,7 @@ internal sealed class GitHubWebhookEventProcessor(
             WorkflowId = workflowId,
             RunId = runId,
             PullRequestNumber = pullRequestNumber,
+            HeadSha = headSha,
             DeliveryId = headers.Delivery,
             Run = run,
             PullRequest = pullRequest,

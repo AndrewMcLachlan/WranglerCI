@@ -3,8 +3,8 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { QUERY_DEFAULTS } from "../queryDefaults";
 import { createStreamRefresher, offPageRefetchDelayMs, onPageRefetchDelayMs } from "./streamRefresher";
 
-const currentKey = ["pullRequests", "current"];
-const oldKey = ["pullRequests", "old-authors"];
+const currentKey = ["gates", "current"];
+const oldKey = ["gates", "old-repositories"];
 
 const setup = () => {
   const client = new QueryClient({ defaultOptions: { queries: QUERY_DEFAULTS } });
@@ -20,7 +20,7 @@ const setup = () => {
   seed(oldKey, 1000);
   seed(currentKey, 2000);
   vi.setSystemTime(3000);
-  return { client, fetches, refresher: createStreamRefresher(client, ["pullRequests"]) };
+  return { client, fetches, refresher: createStreamRefresher(client, ["gates"]) };
 };
 
 /** What the page does while it is mounted. */
@@ -95,7 +95,7 @@ describe("createStreamRefresher", () => {
 
   it("uses the given on-page delay", async () => {
     const { client, fetches } = setup();
-    const refresher = createStreamRefresher(client, ["pullRequests"], 10_000);
+    const refresher = createStreamRefresher(client, ["gates"], 10_000);
     const close = openPage(client, fetches);
 
     refresher.schedule();
@@ -104,6 +104,31 @@ describe("createStreamRefresher", () => {
 
     await vi.advanceTimersByTimeAsync(10_000 - onPageRefetchDelayMs);
     expect(fetches).toEqual(["current"]);
+    close();
+  });
+
+  it("lets a slow refetch finish before starting the next", async () => {
+    const { client, refresher } = setup();
+    let completed = 0;
+    const observer = new QueryObserver(client, {
+      queryKey: currentKey,
+      queryFn: async () => {
+        await new Promise((r) => setTimeout(r, 5000));
+        return [++completed];
+      },
+      staleTime: Infinity,
+    });
+    const close = observer.subscribe(() => { });
+    await vi.advanceTimersByTimeAsync(5000);
+    completed = 0;
+
+    for (let i = 0; i < 12; i++) {
+      refresher.schedule();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+
+    expect(completed).toBeGreaterThan(0);
+    expect(client.getQueryData(currentKey)).toEqual([completed]);
     close();
   });
 

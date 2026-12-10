@@ -3,7 +3,7 @@ using Asm.Wrangler.Api.Models.PullRequests;
 namespace Asm.Wrangler.Api.GraphQL;
 
 /// <summary>
-/// The merge-readiness GitHub reports for one pull request.
+/// What GitHub reports about one pull request's readiness to merge.
 /// </summary>
 internal record PullRequestStatus(int UnresolvedThreads, ReviewDecision? ReviewDecision, MergeState? MergeState, CheckStatus CheckStatus, bool AutoMerge = false);
 
@@ -12,48 +12,47 @@ internal record PullRequestStatus(int UnresolvedThreads, ReviewDecision? ReviewD
 /// </summary>
 internal class PullRequestStatusResponse
 {
+    /// <summary>
+    /// How many pull requests one query may ask about. Must stay small: GitHub times out (502/504) on large repos at 100.
+    /// </summary>
+    public const int MaxPullRequests = 25;
+
     // Fields must be aliased to snake_case: Octokit's serializer binds no other casing.
-    // Pages must stay small: GitHub times out (502/504) on large repos at 100 per page.
-    public const string Query = "query($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { pull_requests: pullRequests(states: OPEN, first: 25, after: $cursor) { page_info: pageInfo { has_next_page: hasNextPage end_cursor: endCursor } nodes { number review_decision: reviewDecision merge_state_status: mergeStateStatus auto_merge_request: autoMergeRequest { enabled_at: enabledAt } review_threads: reviewThreads(first: 100) { nodes { is_resolved: isResolved } } commits(last: 1) { nodes { commit { status_check_rollup: statusCheckRollup { state } } } } } } } }";
-
-    public PullRequestStatusData? Data { get; set; }
+    private const string Fields = "number state is_draft: isDraft author { login } review_decision: reviewDecision merge_state_status: mergeStateStatus auto_merge_request: autoMergeRequest { enabled_at: enabledAt } review_threads: reviewThreads(first: 100) { nodes { is_resolved: isResolved } } commits(last: 1) { nodes { commit { status_check_rollup: statusCheckRollup { state } } } }";
 
     /// <summary>
-    /// The status of each open pull request, by number.
+    /// The query for the status of each of <paramref name="numbers"/>, open or not.
     /// </summary>
-    public IReadOnlyDictionary<int, PullRequestStatus> ByNumber() =>
-        (Data?.Repository?.PullRequests?.Nodes ?? []).ToDictionary(pr => pr.Number, pr => pr.ToStatus());
+    public static string Query(IEnumerable<int> numbers) =>
+        $"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {String.Join(' ', numbers.Select(n => $"pr_{n}: pullRequest(number: {n}) {{ ...status }}"))} }} }} fragment status on PullRequest {{ {Fields} }}";
+
+    public PullRequestStatusesData? Data { get; set; }
 
     /// <summary>
-    /// Where the next page of open pull requests starts, or <see langword="null"/> on the last page.
+    /// Each pull request GitHub could report, by number.
     /// </summary>
-    public string? NextCursor => Data?.Repository?.PullRequests?.PageInfo is { HasNextPage: true } pageInfo ? pageInfo.EndCursor : null;
+    public IReadOnlyDictionary<int, PullRequestStatusNode> ByNumber() =>
+        (Data?.Repository?.Values ?? Enumerable.Empty<PullRequestStatusNode?>()).OfType<PullRequestStatusNode>().ToDictionary(pr => pr.Number);
 }
 
-internal class PullRequestStatusData
+internal class PullRequestStatusesData
 {
-    public PullRequestStatusRepository? Repository { get; set; }
+    public Dictionary<string, PullRequestStatusNode?>? Repository { get; set; }
 }
 
-internal class PullRequestStatusRepository
+internal class MergeContextData
 {
-    public PullRequestStatusConnection<PullRequestStatusNode>? PullRequests { get; set; }
+    public MergeContextRepository? Repository { get; set; }
+}
 
+internal class MergeContextRepository
+{
     public PullRequestStatusNode? PullRequest { get; set; }
 }
 
 internal class PullRequestStatusConnection<T>
 {
-    public PageInfo? PageInfo { get; set; }
-
     public List<T>? Nodes { get; set; }
-}
-
-internal class PageInfo
-{
-    public bool HasNextPage { get; set; }
-
-    public string? EndCursor { get; set; }
 }
 
 internal class PullRequestStatusNode
@@ -61,6 +60,10 @@ internal class PullRequestStatusNode
     public string? Id { get; set; }
 
     public int Number { get; set; }
+
+    public string? State { get; set; }
+
+    public bool IsDraft { get; set; }
 
     public PullRequestAuthor? Author { get; set; }
 
@@ -131,7 +134,7 @@ internal class MergeContextResponse
 {
     public const string Query = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pull_request: pullRequest(number: $number) { id number author { login } review_decision: reviewDecision merge_state_status: mergeStateStatus auto_merge_request: autoMergeRequest { enabled_at: enabledAt } } } }";
 
-    public PullRequestStatusData? Data { get; set; }
+    public MergeContextData? Data { get; set; }
 }
 
 /// <summary>

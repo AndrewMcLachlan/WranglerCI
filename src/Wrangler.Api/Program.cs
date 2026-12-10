@@ -309,6 +309,7 @@ static void AddApp(WebApplication app)
     api.MapPost("repositories/{owner}/{repo}/workflows/{workflowId}/runs", WorkflowRunsHandler.Handle).DisableAntiforgery();
 
     api.MapQuery<PullRequests, IEnumerable<PullRequestModel>>("pull-requests", QueryMethod.Post).DisableAntiforgery();
+    api.MapQuery<PullRequestStatuses, IEnumerable<PullRequestStatusModel>>("pull-requests/statuses", QueryMethod.Post).DisableAntiforgery();
     api.MapCommand<ApprovePullRequests, IEnumerable<ApprovalResult>>("pull-requests/approve");
     api.MapCommand<EnableAutoMerge, IEnumerable<ApprovalResult>>("pull-requests/auto-merge");
 

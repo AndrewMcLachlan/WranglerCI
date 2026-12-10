@@ -8,8 +8,7 @@ export const offPageRefetchDelayMs = 30_000;
 
 /**
  * Turns stream events into refetches of a list the events can't patch, such as
- * the pull requests (no event carries the aggregate check status or
- * mergeability) or the gates (a new gate arrives with no gate in it).
+ * the gates (a new gate arrives with no gate in it).
  *
  * A burst of events costs one refetch, which fires a fixed delay after the
  * first event rather than after the last, so a busy repo cannot hold it off.
@@ -28,6 +27,13 @@ export const createStreamRefresher = (queryClient: QueryClient, queryKey: QueryK
     const targets = active.length > 0
       ? active
       : [...queries].sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt).slice(0, 1);
+
+    // Must wait for a running fetch: refetching cancels it, so steady events would keep a slow list from ever arriving.
+    if (targets.some((q) => q.state.fetchStatus === "fetching")) {
+      dueAt = Date.now() + onPageDelayMs;
+      timer = setTimeout(refetch, onPageDelayMs);
+      return;
+    }
 
     for (const query of targets) {
       queryClient.refetchQueries({ queryKey: query.queryKey, exact: true });

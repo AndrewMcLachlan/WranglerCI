@@ -2,7 +2,6 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useSelectedRepositories } from "../routes/settings/-hooks/useSelectedRepositories";
-import { usePrAuthors } from "../routes/pull-requests/-hooks/usePrAuthors";
 import { hasDashboardWorkflows, isAttentionOptedIn } from "../routes/settings/-hooks/repositoryFeatures";
 import { dashboardQueries } from "../routes/dashboard/-hooks/useWorkflows";
 import { pullRequestsQueryOptions } from "../routes/pull-requests/-hooks/usePullRequests";
@@ -33,7 +32,6 @@ export const useWarmCaches = (enabled: boolean = true) => {
     const queryClient = useQueryClient();
     const router = useRouter();
     const { data: selectedRepositories } = useSelectedRepositories();
-    const { data: authors } = usePrAuthors();
 
     useEffect(() => {
         if (!enabled) return;
@@ -54,9 +52,7 @@ export const useWarmCaches = (enabled: boolean = true) => {
                 queryClient.prefetchQuery(gatesQueryOptions(gateRepos));
             }
             if (prRepos.length > 0) {
-                queryClient.prefetchQuery(pullRequestsQueryOptions(prRepos, authors));
-                queryClient.prefetchQuery(pullRequestsQueryOptions(prRepos, [], "mine"));
-                queryClient.prefetchQuery(pullRequestsQueryOptions(prRepos, [], "bots"));
+                queryClient.prefetchQuery(pullRequestsQueryOptions(prRepos));
             }
             if (attentionRepos.length > 0) {
                 queryClient.prefetchQuery(attentionQueryOptions(attentionRepos));
@@ -66,5 +62,5 @@ export const useWarmCaches = (enabled: boolean = true) => {
             // fetched when you click: that is its own spinner.
             for (const to of PAGES) router.preloadRoute({ to });
         });
-    }, [enabled, queryClient, router, selectedRepositories, authors]);
+    }, [enabled, queryClient, router, selectedRepositories]);
 };

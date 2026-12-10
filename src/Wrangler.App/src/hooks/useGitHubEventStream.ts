@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { mergeWorkflowRun, branchMatch } from "./mergeWorkflowRun";
-import { mergePullRequest, removePullRequest, isSamePullRequest, type PushedPullRequest } from "./mergePullRequest";
+import { applyPushedPullRequest, isInRepository, isSamePullRequest, type PushedPullRequest } from "./mergePullRequest";
+import { findPullRequests, gitHubLagMs, patchPullRequests, pullRequestsKey, refetchPullRequests, refreshPullRequestStatuses, settledPullRequests } from "./pullRequestCache";
+import { createPullRequestStatusQueue } from "./pullRequestStatusQueue";
 import { withoutGatesForRun } from "./gateStatus";
 import { createStreamRefresher } from "./streamRefresher";
 import { createReconnectTracker, createStreamWatchdog, isSilent, reopenDelayFor, silenceTimeoutFor, STREAM_BACKED_QUERY_KEYS } from "./streamReconnect";
 import type { DeploymentGateModel, PullRequestModel, RepositoryModel, WorkflowRunModel } from "../api";
 
 const attentionRefetchDelayMs = 15_000;
-const pullRequestEventRefetchDelayMs = 10_000;
 
 interface GitHubEvent {
   type: string;
@@ -18,13 +19,15 @@ interface GitHubEvent {
   workflowId?: number;
   runId?: number;
   pullRequestNumber?: number;
+  // Present on check_run and check_suite deliveries.
+  headSha?: string;
   deliveryId?: string;
   // Present on workflow_run deliveries — the full run, pushed straight into
   // the dashboard caches (see handleWorkflowRun) instead of triggering a
   // GitHub refetch.
   run?: WorkflowRunModel;
-  // Present on pull_request deliveries — PR metadata only; checks aren't part
-  // of this webhook (see mergePullRequest).
+  // Present on pull_request deliveries — everything but checks and mergeability
+  // (see applyPushedPullRequest).
   pullRequest?: PushedPullRequest;
 }
 
@@ -39,10 +42,9 @@ export const useGitHubEventStream = (enabled: boolean = true) => {
     if (!enabled) return;
 
     const source = new EventSource("/api/events/stream", { withCredentials: true });
-    const pullRequests = createStreamRefresher(queryClient, ["pullRequests"]);
+    const statuses = createPullRequestStatusQueue(async (pullRequests) =>
+      settledPullRequests(pullRequests, await refreshPullRequestStatuses(queryClient, pullRequests)));
     const gates = createStreamRefresher(queryClient, ["gates"]);
-    // GitHub can still read a PR as it was for a few seconds after its pull_request delivery, and the refetch would undo the merge below.
-    const pullRequestEvents = createStreamRefresher(queryClient, ["pullRequests"], pullRequestEventRefetchDelayMs);
     // The header's bell keeps the feed on screen everywhere, and each refetch fans out across every opted-in repo.
     const attention = createStreamRefresher(queryClient, ["attention"], attentionRefetchDelayMs);
 
@@ -109,38 +111,29 @@ export const useGitHubEventStream = (enabled: boolean = true) => {
       }
     };
 
-    // Reconciles a pull_request delivery against the open-only PR list caches.
-    // The list only ever holds open PRs (server filters ItemStateFilter.Open):
-    //  - non-open (merged/closed) -> remove it from every cached variant so it
-    //    doesn't linger with a stale check badge;
-    //  - open -> merge the metadata if cached, and schedule a list refetch for
-    //    what the delivery can't carry (and for a PR the caches don't know yet).
+    const isInRepo = (pr: PullRequestModel, evt: GitHubEvent) => isInRepository(pr, evt.owner, evt.repo);
+
+    // The delivery updates the list at once; its checks and mergeability are read
+    // after GitHub has had time to catch up with it.
     const handlePullRequest = (evt: GitHubEvent) => {
       const pushed = evt.pullRequest;
       if (!pushed) return;
 
-      if (pushed.state !== "open") {
-        queryClient.setQueriesData<PullRequestModel[]>({ queryKey: ["pullRequests"] }, (data) =>
-          data ? removePullRequest(data, pushed) : data);
-        return;
-      }
+      patchPullRequests(queryClient, (prs, repositories) => applyPushedPullRequest(prs, pushed, repositories));
 
-      // The merge below shows the metadata at once; checks, conflicts and labels need the refetch.
-      pullRequestEvents.schedule();
-
-      const isCached = queryClient
-        .getQueryCache()
-        .findAll({ queryKey: ["pullRequests"] })
-        .some((query) => {
-          const data = query.state.data as PullRequestModel[] | undefined;
-          return Array.isArray(data) && data.some((pr) => isSamePullRequest(pr, pushed));
-        });
-
-      if (isCached) {
-        queryClient.setQueriesData<PullRequestModel[]>({ queryKey: ["pullRequests"] }, (data) =>
-          data ? mergePullRequest(data, pushed) : data);
+      if (pushed.state === "open") {
+        statuses.schedule(findPullRequests(queryClient, (pr) => isSamePullRequest(pr, pushed)), gitHubLagMs);
+      } else if (pushed.merged) {
+        // Moving the base branch can put every other pull request behind or in conflict, and GitHub sends no event for that.
+        statuses.schedule(findPullRequests(queryClient, (pr) => isInRepo(pr, evt)), gitHubLagMs);
       }
     };
+
+    const handleReview = (evt: GitHubEvent) =>
+      statuses.schedule(findPullRequests(queryClient, (pr) => isInRepo(pr, evt) && String(pr.number) === String(evt.pullRequestNumber)));
+
+    const handleCheck = (evt: GitHubEvent) =>
+      statuses.schedule(findPullRequests(queryClient, (pr) => isInRepo(pr, evt) && pr.headSha === evt.headSha));
 
     // A run pausing at a gate sends no workflow_run, so a requested review is
     // the only news of a new gate.
@@ -175,12 +168,12 @@ export const useGitHubEventStream = (enabled: boolean = true) => {
           attention.schedule();
           break;
         case "pull_request_review":
-          pullRequests.schedule();
+          handleReview(parsed);
           attention.schedule();
           break;
         case "check_run":
         case "check_suite":
-          pullRequests.schedule();
+          handleCheck(parsed);
           break;
         case "deployment_review":
           handleDeploymentReview(parsed);
@@ -211,7 +204,8 @@ export const useGitHubEventStream = (enabled: boolean = true) => {
       watchdog.recordActivity();
       if (!reconnect.onOpen()) return;
       for (const queryKey of STREAM_BACKED_QUERY_KEYS) {
-        queryClient.invalidateQueries({ queryKey });
+        if (queryKey[0] === pullRequestsKey) refetchPullRequests(queryClient);
+        else queryClient.invalidateQueries({ queryKey });
       }
     };
 
@@ -233,9 +227,8 @@ export const useGitHubEventStream = (enabled: boolean = true) => {
       watchdog.stop();
       source.removeEventListener("heartbeat", recordActivity);
       source.close();
-      pullRequests.dispose();
+      statuses.dispose();
       gates.dispose();
-      pullRequestEvents.dispose();
       attention.dispose();
     };
   }, [enabled, queryClient, connection]);

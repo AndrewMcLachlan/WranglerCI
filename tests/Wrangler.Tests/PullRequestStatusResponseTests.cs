@@ -1,5 +1,6 @@
 using Asm.Wrangler.Api.GraphQL;
 using Asm.Wrangler.Api.Models.PullRequests;
+using Asm.Wrangler.Api.Services;
 using Octokit.Internal;
 using Xunit;
 
@@ -15,18 +16,18 @@ public class PullRequestStatusResponseTests
     public void Reads_each_pull_requests_status()
     {
         const string json = """
-            {"data":{"repository":{"pull_requests":{"nodes":[
-              {"number":12,"review_decision":"CHANGES_REQUESTED","merge_state_status":"BLOCKED","review_threads":{"nodes":[{"is_resolved":false},{"is_resolved":true},{"is_resolved":false}]},"commits":{"nodes":[{"commit":{"status_check_rollup":{"state":"FAILURE"}}}]}},
-              {"number":13,"review_decision":"APPROVED","merge_state_status":"HAS_HOOKS","review_threads":{"nodes":[{"is_resolved":true}]},"commits":{"nodes":[{"commit":{"status_check_rollup":{"state":"SUCCESS"}}}]}},
-              {"number":14,"review_decision":null,"merge_state_status":"DIRTY","review_threads":{"nodes":[]},"commits":{"nodes":[{"commit":{"status_check_rollup":{"state":"PENDING"}}}]}}
-            ]}}}}
+            {"data":{"repository":{
+              "pr_12":{"number":12,"review_decision":"CHANGES_REQUESTED","merge_state_status":"BLOCKED","review_threads":{"nodes":[{"is_resolved":false},{"is_resolved":true},{"is_resolved":false}]},"commits":{"nodes":[{"commit":{"status_check_rollup":{"state":"FAILURE"}}}]}},
+              "pr_13":{"number":13,"review_decision":"APPROVED","merge_state_status":"HAS_HOOKS","review_threads":{"nodes":[{"is_resolved":true}]},"commits":{"nodes":[{"commit":{"status_check_rollup":{"state":"SUCCESS"}}}]}},
+              "pr_14":{"number":14,"review_decision":null,"merge_state_status":"DIRTY","review_threads":{"nodes":[]},"commits":{"nodes":[{"commit":{"status_check_rollup":{"state":"PENDING"}}}]}}
+            }}}
             """;
 
         var statuses = new SimpleJsonSerializer().Deserialize<PullRequestStatusResponse>(json).ByNumber();
 
-        Assert.Equal(new PullRequestStatus(2, ReviewDecision.ChangesRequested, MergeState.Blocked, CheckStatus.Failure), statuses[12]);
-        Assert.Equal(new PullRequestStatus(0, ReviewDecision.Approved, MergeState.HasHooks, CheckStatus.Success), statuses[13]);
-        Assert.Equal(new PullRequestStatus(0, null, MergeState.Dirty, CheckStatus.Pending), statuses[14]);
+        Assert.Equal(new PullRequestStatus(2, ReviewDecision.ChangesRequested, MergeState.Blocked, CheckStatus.Failure), statuses[12].ToStatus());
+        Assert.Equal(new PullRequestStatus(0, ReviewDecision.Approved, MergeState.HasHooks, CheckStatus.Success), statuses[13].ToStatus());
+        Assert.Equal(new PullRequestStatus(0, null, MergeState.Dirty, CheckStatus.Pending), statuses[14].ToStatus());
     }
 
     [Theory]
@@ -36,26 +37,51 @@ public class PullRequestStatusResponseTests
     [InlineData("null", CheckStatus.Unknown)]
     public void Reads_the_head_commits_check_status(string commit, CheckStatus expected)
     {
-        var json = """{"data":{"repository":{"pull_requests":{"nodes":[{"number":1,"commits":{"nodes":[{"commit":""" + commit + """}]}}]}}}}""";
+        var json = """{"data":{"repository":{"pr_1":{"number":1,"commits":{"nodes":[{"commit":""" + commit + """}]}}}}}""";
 
-        Assert.Equal(expected, new SimpleJsonSerializer().Deserialize<PullRequestStatusResponse>(json).ByNumber()[1].CheckStatus);
+        Assert.Equal(expected, new SimpleJsonSerializer().Deserialize<PullRequestStatusResponse>(json).ByNumber()[1].ToStatus().CheckStatus);
     }
 
     [Fact]
-    public void Reads_where_the_next_page_starts()
+    public void Asks_for_each_pull_request_by_number()
     {
-        const string json = """{"data":{"repository":{"pull_requests":{"page_info":{"has_next_page":true,"end_cursor":"Y3Vyc29y"},"nodes":[]}}}}""";
+        var query = PullRequestStatusResponse.Query([7, 12]);
 
-        Assert.Equal("Y3Vyc29y", new SimpleJsonSerializer().Deserialize<PullRequestStatusResponse>(json).NextCursor);
+        Assert.Contains("pr_7: pullRequest(number: 7)", query);
+        Assert.Contains("pr_12: pullRequest(number: 12)", query);
     }
 
     [Fact]
-    public void Has_no_next_page_on_the_last_page()
+    public void Skips_a_pull_request_GitHub_cannot_find()
     {
-        const string json = """{"data":{"repository":{"pull_requests":{"page_info":{"has_next_page":false,"end_cursor":"Y3Vyc29y"},"nodes":[]}}}}""";
+        const string json = """{"data":{"repository":{"pr_7":null,"pr_12":{"number":12,"state":"OPEN"}}},"errors":[{"message":"Could not resolve to a PullRequest"}]}""";
 
-        Assert.Null(new SimpleJsonSerializer().Deserialize<PullRequestStatusResponse>(json).NextCursor);
+        Assert.Equal([12], new SimpleJsonSerializer().Deserialize<PullRequestStatusResponse>(json).ByNumber().Keys);
     }
+
+    [Theory]
+    [InlineData("OPEN", true)]
+    [InlineData("MERGED", false)]
+    [InlineData("CLOSED", false)]
+    public void Reports_whether_the_pull_request_is_open(string state, bool expected) =>
+        Assert.Equal(expected, PullRequestService.ToStatusModel("owner", "repo", Node($$"""{"number":1,"state":"{{state}}"}"""), "ada").IsOpen);
+
+    [Theory]
+    [InlineData("ada", true)]
+    [InlineData("octocat", false)]
+    public void Only_your_own_pull_request_is_blocked_on_review(string author, bool expected)
+    {
+        var node = Node($$"""{"number":1,"state":"OPEN","author":{"login":"{{author}}"},"review_decision":"REVIEW_REQUIRED","merge_state_status":"BLOCKED"}""");
+
+        Assert.Equal(expected, PullRequestService.ToStatusModel("owner", "repo", node, "Ada").Blockers.Contains(MergeBlocker.NeedsReview));
+    }
+
+    [Fact]
+    public void A_draft_is_blocked() =>
+        Assert.Contains(MergeBlocker.Draft, PullRequestService.ToStatusModel("owner", "repo", Node("""{"number":1,"state":"OPEN","is_draft":true}"""), "ada").Blockers);
+
+    private static PullRequestStatusNode Node(string json) =>
+        new SimpleJsonSerializer().Deserialize<PullRequestStatusResponse>("{\"data\":{\"repository\":{\"pr_1\":" + json + "}}}").ByNumber()[1];
 
     [Fact]
     public void Reports_nothing_when_GitHub_returns_errors_instead_of_data()
@@ -95,9 +121,9 @@ public class PullRequestStatusResponseTests
     [InlineData("null", false)]
     public void Reads_whether_auto_merge_is_enabled(string autoMergeRequest, bool expected)
     {
-        var json = """{"data":{"repository":{"pull_requests":{"nodes":[{"number":1,"auto_merge_request":""" + autoMergeRequest + """}]}}}}""";
+        var json = """{"data":{"repository":{"pr_1":{"number":1,"auto_merge_request":""" + autoMergeRequest + """}}}}""";
 
-        Assert.Equal(expected, new SimpleJsonSerializer().Deserialize<PullRequestStatusResponse>(json).ByNumber()[1].AutoMerge);
+        Assert.Equal(expected, new SimpleJsonSerializer().Deserialize<PullRequestStatusResponse>(json).ByNumber()[1].ToStatus().AutoMerge);
     }
 
     [Fact]

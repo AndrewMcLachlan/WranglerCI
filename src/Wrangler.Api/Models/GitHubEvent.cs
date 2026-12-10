@@ -18,6 +18,8 @@ public record GitHubEvent
     public long? WorkflowId { get; init; }
     public long? RunId { get; init; }
     public int? PullRequestNumber { get; init; }
+    /// <summary>The commit a check ran against, which identifies the pull requests it belongs to.</summary>
+    public string? HeadSha { get; init; }
     public string? DeliveryId { get; init; }
     public WorkflowRunModel? Run { get; init; }
     public PullRequestEventData? PullRequest { get; init; }

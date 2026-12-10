@@ -5,7 +5,7 @@ using Postie.Cqrs.Queries;
 namespace Asm.Wrangler.Api.Queries;
 
 /// <summary>
-/// Request to retrieve open pull requests from the specified repositories, optionally filtered by author.
+/// Request to retrieve open pull requests from the specified repositories.
 /// </summary>
 public record PullRequests : IQuery<IEnumerable<PullRequestModel>>
 {
@@ -29,22 +29,6 @@ public record PullRequests : IQuery<IEnumerable<PullRequestModel>>
     /// The repositories to search for open pull requests.
     /// </summary>
     public IReadOnlyList<RepositoryRequest> Repositories { get; init; } = [];
-
-    /// <summary>
-    /// The author logins to filter by (case-insensitive). Empty means every author.
-    /// </summary>
-    public IReadOnlyList<string> Authors { get; init; } = [];
-
-    /// <summary>
-    /// When true, <see cref="Authors"/> is ignored and the result is the signed-in user's pull requests:
-    /// those assigned to them, and those they opened that nobody is assigned to.
-    /// </summary>
-    public bool Mine { get; init; }
-
-    /// <summary>
-    /// When true, <see cref="Authors"/> and <see cref="Mine"/> are ignored and the result is every pull request opened by a bot.
-    /// </summary>
-    public bool Bots { get; init; }
 }
 
 internal class PullRequestsHandler(IPullRequestService service) : IQueryHandler<PullRequests, IEnumerable<PullRequestModel>>
