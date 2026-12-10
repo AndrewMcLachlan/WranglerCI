@@ -1,6 +1,6 @@
 import { useLocalStorage } from "@andrewmclachlan/moo-ds";
 import type { CheckStatus } from "../../../api";
-import type { PullRequestScope } from "./usePullRequests";
+import type { PullRequestScope } from "./pullRequestScope";
 import { prFilterKey } from "./prFilterKey";
 
 /**

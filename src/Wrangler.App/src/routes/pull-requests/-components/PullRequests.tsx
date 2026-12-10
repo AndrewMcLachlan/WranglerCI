@@ -5,7 +5,9 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { summaryToast } from "../../../utils/summaryToast";
-import { isPullRequestScope, usePullRequests } from "../-hooks/usePullRequests";
+import { patchPullRequests, refreshPullRequestStatuses } from "../../../hooks/pullRequestCache";
+import { isPullRequestScope } from "../-hooks/pullRequestScope";
+import { usePullRequests } from "../-hooks/usePullRequests";
 import { usePrTab } from "../-hooks/usePrTab";
 import { usePrAuthors, useUpdatePrAuthors } from "../-hooks/usePrAuthors";
 import { usePrStatusFilter } from "../-hooks/usePrStatusFilter";
@@ -132,14 +134,10 @@ export const PullRequests = () => {
     }
     summaryToast(autoMerging, (result) => `${result.repositoryOwner}/${result.repositoryName} #${result.pullRequestNumber}: Auto-merge enabled`, "pull requests set to auto-merge");
 
-    // Optimistically update the cached list so the table changes before the background refetch returns.
     if (doneKeys.size > 0) {
-      queryClient.setQueriesData<PullRequestModel[]>(
-        { queryKey: ["pullRequests"] },
-        (prev) => prev
-          ?.filter((pr) => !mergedKeys.has(prKey(pr.repositoryOwner, pr.repositoryName, pr.number)))
-          .map((pr) => (autoMergingKeys.has(prKey(pr.repositoryOwner, pr.repositoryName, pr.number)) ? { ...pr, autoMerge: true } : pr)),
-      );
+      patchPullRequests(queryClient, (prs) => prs
+        .filter((pr) => !mergedKeys.has(prKey(pr.repositoryOwner, pr.repositoryName, pr.number)))
+        .map((pr) => (autoMergingKeys.has(prKey(pr.repositoryOwner, pr.repositoryName, pr.number)) ? { ...pr, autoMerge: true } : pr)));
 
       // Leave anything that failed selected so the user can re-try.
       setSelected((prev) => {
@@ -153,6 +151,12 @@ export const PullRequests = () => {
     }
 
     setAlerts(failures.map((result) => ({ result, action })));
+
+    // Whatever stopped these may be news to the list, and an approval that went through has changed them.
+    if (failures.length > 0) {
+      refreshPullRequestStatuses(queryClient, failures.map((result) => ({ owner: result.repositoryOwner, repo: result.repositoryName, number: result.pullRequestNumber })))
+        .catch((error) => console.warn("Could not refresh the pull requests that failed", error));
+    }
   };
 
   const { mutate: approvePullRequests, isPending: isApproving } = useApprovePullRequests({

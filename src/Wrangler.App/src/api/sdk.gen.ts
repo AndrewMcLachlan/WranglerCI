@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetMeData, GetMeErrors, GetMeResponses, GetRepositoriesData, GetRepositoriesErrors, GetRepositoriesGroupedData, GetRepositoriesGroupedErrors, GetRepositoriesGroupedResponses, GetRepositoriesResponses, GetUsersSearchData, GetUsersSearchErrors, GetUsersSearchResponses, GetWorkflowsForARepositoryData, GetWorkflowsForARepositoryResponses, PostAttentionData, PostAttentionErrors, PostAttentionResponses, PostGatesApproveData, PostGatesApproveResponses, PostGatesData, PostGatesErrors, PostGatesResponses, PostPullRequestsApproveData, PostPullRequestsApproveResponses, PostPullRequestsAutoMergeData, PostPullRequestsAutoMergeResponses, PostPullRequestsData, PostPullRequestsErrors, PostPullRequestsResponses, PostRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRunsData, PostRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRunsResponses, PostWorkflowsData, PostWorkflowsErrors, PostWorkflowsResponses } from './types.gen';
+import type { GetMeData, GetMeErrors, GetMeResponses, GetRepositoriesData, GetRepositoriesErrors, GetRepositoriesGroupedData, GetRepositoriesGroupedErrors, GetRepositoriesGroupedResponses, GetRepositoriesResponses, GetUsersSearchData, GetUsersSearchErrors, GetUsersSearchResponses, GetWorkflowsForARepositoryData, GetWorkflowsForARepositoryResponses, PostAttentionData, PostAttentionErrors, PostAttentionResponses, PostGatesApproveData, PostGatesApproveResponses, PostGatesData, PostGatesErrors, PostGatesResponses, PostPullRequestsApproveData, PostPullRequestsApproveResponses, PostPullRequestsAutoMergeData, PostPullRequestsAutoMergeResponses, PostPullRequestsData, PostPullRequestsErrors, PostPullRequestsResponses, PostPullRequestsStatusesData, PostPullRequestsStatusesErrors, PostPullRequestsStatusesResponses, PostRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRunsData, PostRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRunsResponses, PostWorkflowsData, PostWorkflowsErrors, PostWorkflowsResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -75,6 +75,16 @@ export const postRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRuns = <ThrowOnEr
 export const postPullRequests = <ThrowOnError extends boolean = false>(options: Options<PostPullRequestsData, ThrowOnError>): RequestResult<PostPullRequestsResponses, PostPullRequestsErrors, ThrowOnError> => (options.client ?? client).post<PostPullRequestsResponses, PostPullRequestsErrors, ThrowOnError>({
     responseType: 'json',
     url: '/pull-requests',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const postPullRequestsStatuses = <ThrowOnError extends boolean = false>(options: Options<PostPullRequestsStatusesData, ThrowOnError>): RequestResult<PostPullRequestsStatusesResponses, PostPullRequestsStatusesErrors, ThrowOnError> => (options.client ?? client).post<PostPullRequestsStatusesResponses, PostPullRequestsStatusesErrors, ThrowOnError>({
+    responseType: 'json',
+    url: '/pull-requests/statuses',
     ...options,
     headers: {
         'Content-Type': 'application/json',

@@ -1,4 +1,5 @@
 using Asm.Wrangler.Api.Models.Dashboard;
+using Asm.Wrangler.Api.Models.PullRequests;
 using Octokit;
 using WWorkflowRun = Octokit.Webhooks.Models.WorkflowRun;
 using WPullRequest = Octokit.Webhooks.Models.PullRequestEvent.PullRequest;
@@ -16,6 +17,9 @@ public record PullRequestEventData(
     string NodeId,
     string Title,
     string Author,
+    bool AuthorIsBot,
+    IReadOnlyList<string> Assignees,
+    IReadOnlyList<PullRequestLabel> Labels,
     string RepositoryOwner,
     string RepositoryName,
     string HtmlUrl,
@@ -24,6 +28,7 @@ public record PullRequestEventData(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     string State,
+    bool Merged,
     bool Draft,
     bool AutoMerge);
 
@@ -79,6 +84,9 @@ public static class WebhookMapping
         NodeId: pr.NodeId,
         Title: pr.Title,
         Author: pr.User.Login,
+        AuthorIsBot: pr.User.Type?.StringValue == "Bot",
+        Assignees: [.. (pr.Assignees ?? []).Select(a => a.Login)],
+        Labels: [.. (pr.Labels ?? []).Select(l => new PullRequestLabel { Name = l.Name, Color = l.Color })],
         RepositoryOwner: owner,
         RepositoryName: repo,
         HtmlUrl: pr.HtmlUrl,
@@ -87,6 +95,7 @@ public static class WebhookMapping
         CreatedAt: pr.CreatedAt,
         UpdatedAt: pr.UpdatedAt,
         State: pr.State.StringValue,
+        Merged: pr.Merged ?? false,
         Draft: pr.Draft,
         AutoMerge: pr.AutoMerge is not null);
 }

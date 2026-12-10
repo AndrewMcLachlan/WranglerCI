@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { mergePullRequest, removePullRequest, isSamePullRequest, type PushedPullRequest } from "./mergePullRequest";
-import type { PullRequestModel } from "../api";
+import { applyPullRequestStatus, applyPushedPullRequest, isSamePullRequest, type PushedPullRequest } from "./mergePullRequest";
+import type { PullRequestModel, PullRequestStatusModel } from "../api";
 
 const makePr = (overrides: Partial<PullRequestModel> = {}): PullRequestModel => ({
   id: 1,
@@ -32,6 +32,10 @@ const makePushed = (overrides: Partial<PushedPullRequest> = {}): PushedPullReque
   htmlUrl: "https://github.com/acme/widget/pull/42",
   headSha: "bbb222",
   headRef: "feature/updated",
+  authorIsBot: false,
+  assignees: ["ada"],
+  labels: [{ name: "urgent", color: "0000ff" }],
+  merged: false,
   createdAt: "2026-01-01T00:00:00Z",
   updatedAt: "2026-01-02T00:00:00Z",
   state: "open",
@@ -40,145 +44,108 @@ const makePushed = (overrides: Partial<PushedPullRequest> = {}): PushedPullReque
   ...overrides,
 });
 
-describe("isSamePullRequest", () => {
-  it("matches by id even when number/repo differ", () => {
-    expect(isSamePullRequest(makePr({ number: 99, repositoryName: "other" }), makePushed({ id: 1 }))).toBe(true);
-  });
+const makeStatus = (overrides: Partial<PullRequestStatusModel> = {}): PullRequestStatusModel => ({
+  repositoryOwner: "acme",
+  repositoryName: "widget",
+  number: 42,
+  isOpen: true,
+  checkStatus: "Success",
+  unresolvedThreads: 0,
+  reviewDecision: "Approved",
+  mergeState: "Clean",
+  blockers: [],
+  autoMerge: false,
+  ...overrides,
+});
 
-  it("matches by number + repository when ids differ", () => {
-    expect(isSamePullRequest(makePr({ id: 5 }), makePushed({ id: 7, number: 42 }))).toBe(true);
+const repositories = [{ owner: "Acme", name: "Widget" }];
+
+describe("isSamePullRequest", () => {
+  it("matches number and repository, whatever the case or number type", () => {
+    expect(isSamePullRequest(makePr({ number: "42", repositoryOwner: "ACME" }), makePushed())).toBe(true);
   });
 
   it("does not match the same number in a different repository", () => {
-    expect(isSamePullRequest(makePr({ id: 5, repositoryName: "widget" }), makePushed({ id: 7, number: 42, repositoryName: "gadget" }))).toBe(false);
-  });
-
-  it("is case-insensitive on owner/repo", () => {
-    expect(isSamePullRequest(makePr({ id: 5, repositoryOwner: "ACME", repositoryName: "Widget" }), makePushed({ id: 7, repositoryOwner: "acme", repositoryName: "widget" }))).toBe(true);
+    expect(isSamePullRequest(makePr(), makePushed({ repositoryName: "gadget" }))).toBe(false);
   });
 });
 
-describe("mergePullRequest", () => {
-  it("updates metadata fields on the matching PR by id", () => {
+describe("applyPushedPullRequest", () => {
+  it("updates a listed pull request and leaves the others alone", () => {
+    const sibling = makePr({ id: 2, number: 7 });
+
+    const [updated, untouched] = applyPushedPullRequest([makePr(), sibling], makePushed(), repositories);
+
+    expect(updated).toMatchObject({ title: "Updated title", headSha: "bbb222", headRef: "feature/updated", assignees: ["ada"], labels: [{ name: "urgent", color: "0000ff" }], updatedAt: "2026-01-02T00:00:00Z" });
+    expect(untouched).toBe(sibling);
+  });
+
+  it("keeps the check result until a new commit makes it meaningless", () => {
+    const prs = [makePr({ checkStatus: "Success" })];
+
+    expect(applyPushedPullRequest(prs, makePushed({ headSha: "aaa111" }), repositories)[0].checkStatus).toBe("Success");
+    expect(applyPushedPullRequest(prs, makePushed({ headSha: "bbb222" }), repositories)[0].checkStatus).toBe("Pending");
+  });
+
+  it("takes draft and auto-merge from the delivery", () => {
+    const [drafted] = applyPushedPullRequest([makePr({ blockers: ["Conflict"] })], makePushed({ draft: true, autoMerge: true }), repositories);
+    const [readied] = applyPushedPullRequest([makePr({ blockers: ["Draft", "Conflict"] })], makePushed(), repositories);
+
+    expect(drafted).toMatchObject({ blockers: ["Draft", "Conflict"], autoMerge: true });
+    expect(readied.blockers).toEqual(["Conflict"]);
+  });
+
+  it("removes a closed pull request", () => {
+    const sibling = makePr({ id: 2, number: 7 });
+
+    expect(applyPushedPullRequest([makePr(), sibling], makePushed({ state: "closed" }), repositories)).toEqual([sibling]);
+  });
+
+  it("returns the same list when a closed pull request wasn't in it", () => {
     const prs = [makePr()];
-    const pushed = makePushed();
 
-    const result = mergePullRequest(prs, pushed);
-
-    expect(result).not.toBe(prs);
-    expect(result[0]).toMatchObject({
-      title: "Updated title",
-      headSha: "bbb222",
-      headRef: "feature/updated",
-      updatedAt: "2026-01-02T00:00:00Z",
-    });
+    expect(applyPushedPullRequest(prs, makePushed({ number: 999, state: "closed" }), repositories)).toBe(prs);
   });
 
-  it("keeps checkStatus, blockers and labels untouched", () => {
-    const prs = [makePr({ checkStatus: "Failure", blockers: ["Conflict"], labels: [{ name: "urgent", color: "0000ff" }] })];
-    const pushed = makePushed();
+  it("adds a new pull request to its repository's group, newest first", () => {
+    const other = makePr({ id: 3, number: 3, repositoryName: "gadget" });
+    const newer = makePr({ id: 4, number: 50, createdAt: "2026-03-01T00:00:00Z" });
+    const older = makePr({ id: 5, number: 10, createdAt: "2026-01-01T00:00:00Z" });
+    const numbers = (prs: PullRequestModel[], createdAt: string) => applyPushedPullRequest(prs, makePushed({ createdAt }), repositories).map((pr) => pr.number);
 
-    const result = mergePullRequest(prs, pushed);
-
-    expect(result[0].checkStatus).toBe("Failure");
-    expect(result[0].blockers).toEqual(["Conflict"]);
-    expect(result[0].labels).toEqual([{ name: "urgent", color: "0000ff" }]);
+    expect(numbers([newer, older, other], "2026-02-01T00:00:00Z")).toEqual([50, 42, 10, 3]);
+    expect(numbers([newer, older, other], "2025-12-01T00:00:00Z")).toEqual([50, 10, 42, 3]);
+    expect(numbers([other], "2026-02-01T00:00:00Z")).toEqual([3, 42]);
+    expect(numbers([], "2026-02-01T00:00:00Z")).toEqual([42]);
   });
 
-  it("falls back to matching by number + repository when ids differ in type", () => {
-    // Cached id is a string (as PullRequestModel allows), pushed id is numeric.
-    const prs = [makePr({ id: "1", number: "42" })];
-    const pushed = makePushed({ id: 1, number: 42 });
+  it("ignores a new pull request in a repository the list doesn't cover", () => {
+    const prs = [makePr({ number: 7 })];
 
-    const result = mergePullRequest(prs, pushed);
-
-    expect(result[0].title).toBe("Updated title");
-  });
-
-  it("ignores a pushed PR that isn't already cached (no insert)", () => {
-    const prs = [makePr()];
-    const pushed = makePushed({ id: 999, number: 999 });
-
-    const result = mergePullRequest(prs, pushed);
-
-    expect(result).toBe(prs);
-    expect(result).toHaveLength(1);
-  });
-
-  it("does not touch PRs from a different repository sharing the same number", () => {
-    const prs = [makePr({ id: 1, number: 42, repositoryOwner: "acme", repositoryName: "widget" })];
-    const pushed = makePushed({ id: 2, number: 42, repositoryOwner: "acme", repositoryName: "gizmo" });
-
-    const result = mergePullRequest(prs, pushed);
-
-    expect(result).toBe(prs);
-  });
-
-  it("leaves sibling PRs referentially unchanged", () => {
-    const sibling = makePr({ id: 2, number: 7, title: "Sibling" });
-    const prs = [makePr(), sibling];
-    const pushed = makePushed();
-
-    const result = mergePullRequest(prs, pushed);
-
-    expect(result[1]).toBe(sibling);
+    expect(applyPushedPullRequest(prs, makePushed({ repositoryName: "gadget" }), repositories)).toBe(prs);
   });
 });
 
-describe("mergePullRequest draft and auto-merge", () => {
-  it("marks a PR converted to draft", () => {
-    const [merged] = mergePullRequest([makePr({ blockers: ["Conflict"] })], makePushed({ draft: true }));
-    expect(merged.blockers).toEqual(["Draft", "Conflict"]);
+describe("applyPullRequestStatus", () => {
+  it("updates checks and mergeability", () => {
+    const [updated] = applyPullRequestStatus([makePr()], makeStatus({ checkStatus: "Failure", blockers: ["Conflict"], mergeState: "Dirty", autoMerge: true }));
+
+    expect(updated).toMatchObject({ title: "Original title", checkStatus: "Failure", blockers: ["Conflict"], mergeState: "Dirty", autoMerge: true });
   });
 
-  it("clears the draft blocker from a PR marked ready for review", () => {
-    const [merged] = mergePullRequest([makePr({ blockers: ["Draft", "Conflict"] })], makePushed({ draft: false }));
-    expect(merged.blockers).toEqual(["Conflict"]);
+  it("keeps the last known blockers while GitHub works out mergeability", () => {
+    const [updated] = applyPullRequestStatus([makePr({ blockers: ["Conflict"], mergeState: "Dirty" })], makeStatus({ mergeState: "Unknown" }));
+
+    expect(updated).toMatchObject({ checkStatus: "Success", blockers: ["Conflict"], mergeState: "Dirty" });
   });
 
-  it("takes auto-merge from the delivery", () => {
-    const [merged] = mergePullRequest([makePr()], makePushed({ autoMerge: true }));
-    expect(merged.autoMerge).toBe(true);
-  });
-});
-
-describe("removePullRequest", () => {
-  it("removes the matching PR (merged/closed) from the list", () => {
-    const sibling = makePr({ id: 2, number: 7, title: "Sibling" });
-    const prs = [makePr(), sibling];
-    const pushed = makePushed({ state: "closed" });
-
-    const result = removePullRequest(prs, pushed);
-
-    expect(result).toHaveLength(1);
-    expect(result[0]).toBe(sibling);
+  it("removes a pull request that is no longer open", () => {
+    expect(applyPullRequestStatus([makePr()], makeStatus({ isOpen: false }))).toEqual([]);
   });
 
-  it("matches by number + repository when ids differ in type", () => {
-    const prs = [makePr({ id: "1", number: "42" })];
-    const pushed = makePushed({ id: 1, number: 42, state: "closed" });
-
-    const result = removePullRequest(prs, pushed);
-
-    expect(result).toHaveLength(0);
-  });
-
-  it("returns the input unchanged when the PR isn't cached", () => {
+  it("ignores one that isn't listed", () => {
     const prs = [makePr()];
-    const pushed = makePushed({ id: 999, number: 999, state: "closed" });
 
-    const result = removePullRequest(prs, pushed);
-
-    expect(result).toBe(prs);
-    expect(result).toHaveLength(1);
-  });
-
-  it("does not remove a PR from a different repository sharing the same number", () => {
-    const prs = [makePr({ id: 1, number: 42, repositoryOwner: "acme", repositoryName: "widget" })];
-    const pushed = makePushed({ id: 2, number: 42, repositoryOwner: "acme", repositoryName: "gizmo", state: "closed" });
-
-    const result = removePullRequest(prs, pushed);
-
-    expect(result).toBe(prs);
+    expect(applyPullRequestStatus(prs, makeStatus({ number: 9 }))).toBe(prs);
   });
 });

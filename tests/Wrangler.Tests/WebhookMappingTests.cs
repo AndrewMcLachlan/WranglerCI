@@ -116,6 +116,14 @@ public class WebhookMappingTests
     {
         var author = New<WUser>();
         Set(author, "Login", "octocat");
+        Set(author, "Type", MakeWebhooksStringEnum<Octokit.Webhooks.Models.UserType>("Bot"));
+
+        var assignee = New<WUser>();
+        Set(assignee, "Login", "ada");
+
+        var label = New<Octokit.Webhooks.Models.Label>();
+        Set(label, "Name", "bug");
+        Set(label, "Color", "ff0000");
 
         var head = New<WPullRequestHead>();
         Set(head, "Sha", "abc123");
@@ -134,6 +142,9 @@ public class WebhookMappingTests
         Set(pr, "NodeId", "PR_node_1");
         Set(pr, "Title", "Add stream push updates");
         Set(pr, "User", author);
+        Set(pr, "Assignees", new[] { assignee });
+        Set(pr, "Labels", new[] { label });
+        Set(pr, "Merged", true);
         Set(pr, "HtmlUrl", "https://github.com/owner/repo/pull/17");
         Set(pr, "Head", head);
         Set(pr, "Base", baseRef);
@@ -150,6 +161,10 @@ public class WebhookMappingTests
         Assert.Equal("PR_node_1", data.NodeId);
         Assert.Equal("Add stream push updates", data.Title);
         Assert.Equal("octocat", data.Author);
+        Assert.True(data.AuthorIsBot);
+        Assert.Equal(["ada"], data.Assignees);
+        Assert.Equal(("bug", "ff0000"), data.Labels.Select(l => (l.Name, l.Color)).Single());
+        Assert.True(data.Merged);
         Assert.Equal("owner", data.RepositoryOwner);
         Assert.Equal("repo", data.RepositoryName);
         Assert.Equal("https://github.com/owner/repo/pull/17", data.HtmlUrl);

@@ -1,15 +1,17 @@
-import type { MergeBlocker, PullRequestModel } from "../api";
+import type { MergeBlocker, PullRequestLabel, PullRequestModel, PullRequestStatusModel } from "../api";
 
-// The metadata a pull_request webhook delivery carries, mirroring the backend's
-// PullRequestEventData record (camelCase over the wire). Deliberately narrower
-// than PullRequestModel: the webhook payload has no aggregate check status,
-// merge blockers, or labels, so those fields are never touched by a merge.
+// What a pull_request webhook delivery carries, mirroring the backend's
+// PullRequestEventData record (camelCase over the wire). Checks and mergeability
+// come separately, as a PullRequestStatusModel.
 export interface PushedPullRequest {
   id: number;
   number: number;
   nodeId: string;
   title: string;
   author: string;
+  authorIsBot: boolean;
+  assignees: string[];
+  labels: PullRequestLabel[];
   repositoryOwner: string;
   repositoryName: string;
   htmlUrl: string;
@@ -18,76 +20,109 @@ export interface PushedPullRequest {
   createdAt: string;
   updatedAt: string;
   state: string;
+  merged: boolean;
   draft: boolean;
   autoMerge: boolean;
 }
 
-// Identity match between a cached PR and a pushed webhook PR. Matches by id first,
-// falling back to number + repository (owner/name) because PullRequestModel's
-// id/number are typed `number | string` while the webhook always sends numbers.
-// Shared by the merge/remove helpers and the stream hook's "is it cached?" check
-// so the three don't drift apart.
-export const isSamePullRequest = (pr: PullRequestModel, pushed: PushedPullRequest): boolean =>
-  String(pr.id) === String(pushed.id)
-  || (String(pr.number) === String(pushed.number)
-    && pr.repositoryOwner.toLowerCase() === pushed.repositoryOwner.toLowerCase()
-    && pr.repositoryName.toLowerCase() === pushed.repositoryName.toLowerCase());
+export interface RepositoryRef {
+  owner: string;
+  name: string;
+}
 
-// Pure merge of a pushed pull_request webhook event into the cached PR list,
-// so the PR table can reflect a live SSE update without a GitHub refetch.
-// Matches the cached PR by id first, falling back to number + repository
-// (owner/name) since PullRequestModel's id/number are typed `number | string`
-// while the webhook always sends numbers. checkStatus (and blockers, labels)
-// are never in the pull_request webhook payload — that status only comes from
-// check_run/check_suite events — so those fields are always left untouched.
-// A PR that isn't already cached is ignored (no insert): inserting would need
-// checkStatus/blockers/labels that only the GitHub API fetch computes.
-export const mergePullRequest = (
-  prs: PullRequestModel[],
-  pushed: PushedPullRequest,
-): PullRequestModel[] => {
+interface PullRequestIdentity {
+  repositoryOwner: string;
+  repositoryName: string;
+  number: number | string;
+}
+
+const isSameText = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+export const isInRepository = (pr: PullRequestModel, owner: string, name: string): boolean =>
+  isSameText(pr.repositoryOwner, owner) && isSameText(pr.repositoryName, name);
+
+// Numbers come through as number or string depending on the path, so they compare as text.
+export const isSamePullRequest = (pr: PullRequestModel, other: PullRequestIdentity): boolean =>
+  String(pr.number) === String(other.number) && isInRepository(pr, other.repositoryOwner, other.repositoryName);
+
+/**
+ * Applies a pull_request delivery to the open pull requests: adds one that has
+ * opened, updates one already listed and drops one that has closed. Returns the
+ * same array when nothing changes.
+ */
+export const applyPushedPullRequest = (prs: PullRequestModel[], pushed: PushedPullRequest, repositories: RepositoryRef[]): PullRequestModel[] => {
   const index = prs.findIndex((pr) => isSamePullRequest(pr, pushed));
 
-  if (index === -1) return prs;
+  if (pushed.state !== "open") return index === -1 ? prs : prs.filter((_, i) => i !== index);
 
-  const updated: PullRequestModel = {
-    ...prs[index],
+  if (index !== -1) return prs.map((pr, i) => (i === index ? withPushed(pr, pushed) : pr));
+
+  const isListed = repositories.some((r) => isSameText(r.owner, pushed.repositoryOwner) && isSameText(r.name, pushed.repositoryName));
+  return isListed ? insertNewestFirst(prs, pushed) : prs;
+};
+
+const withPushed = (pr: PullRequestModel, pushed: PushedPullRequest): PullRequestModel => ({
+  ...pr,
+  title: pushed.title,
+  author: pushed.author,
+  authorIsBot: pushed.authorIsBot,
+  assignees: pushed.assignees,
+  labels: pushed.labels,
+  htmlUrl: pushed.htmlUrl,
+  headSha: pushed.headSha,
+  headRef: pushed.headRef,
+  updatedAt: pushed.updatedAt,
+  // The old commit's result says nothing about a new one.
+  checkStatus: pr.headSha === pushed.headSha ? pr.checkStatus : "Pending",
+  blockers: withDraft(pr.blockers ?? [], pushed.draft),
+  autoMerge: pushed.autoMerge,
+});
+
+// The list is grouped by repository, newest first, as the server returns it.
+const insertNewestFirst = (prs: PullRequestModel[], pushed: PushedPullRequest): PullRequestModel[] => {
+  const added: PullRequestModel = {
+    id: pushed.id,
     number: pushed.number,
     nodeId: pushed.nodeId,
     title: pushed.title,
     author: pushed.author,
+    authorIsBot: pushed.authorIsBot,
+    assignees: pushed.assignees,
+    labels: pushed.labels,
     repositoryOwner: pushed.repositoryOwner,
     repositoryName: pushed.repositoryName,
     htmlUrl: pushed.htmlUrl,
     headSha: pushed.headSha,
     headRef: pushed.headRef,
+    createdAt: pushed.createdAt,
     updatedAt: pushed.updatedAt,
-    blockers: withDraft(prs[index].blockers ?? [], pushed.draft),
+    checkStatus: "Pending",
+    blockers: withDraft([], pushed.draft),
     autoMerge: pushed.autoMerge,
   };
 
-  return prs.map((pr, i) => (i === index ? updated : pr));
+  const isSibling = (pr: PullRequestModel) => isInRepository(pr, pushed.repositoryOwner, pushed.repositoryName);
+  const olderSibling = prs.findIndex((pr) => isSibling(pr) && Date.parse(pr.createdAt) < Date.parse(pushed.createdAt));
+  const afterSiblings = prs.reduce((end, pr, i) => (isSibling(pr) ? i + 1 : end), prs.length);
+  const index = olderSibling !== -1 ? olderSibling : afterSiblings;
+  return [...prs.slice(0, index), added, ...prs.slice(index)];
 };
 
-// The delivery is the truth on draft: a refetch straight after it can still read the PR as it was.
+/** Whether GitHub is still working out if the pull request can merge, which it does only once asked. */
+export const isMergeStatePending = (status: PullRequestStatusModel): boolean => status.mergeState === "Unknown";
+
+/** Applies a freshly read status, dropping the pull request if it is no longer open. */
+export const applyPullRequestStatus = (prs: PullRequestModel[], status: PullRequestStatusModel): PullRequestModel[] => {
+  const index = prs.findIndex((pr) => isSamePullRequest(pr, status));
+  if (index === -1) return prs;
+  if (!status.isOpen) return prs.filter((_, i) => i !== index);
+
+  const { checkStatus, unresolvedThreads, reviewDecision, autoMerge } = status;
+  const merge = isMergeStatePending(status) ? {} : { mergeState: status.mergeState, blockers: status.blockers };
+  return prs.map((pr, i) => (i === index ? { ...pr, checkStatus, unresolvedThreads, reviewDecision, autoMerge, ...merge } : pr));
+};
+
 const withDraft = (blockers: MergeBlocker[], draft: boolean): MergeBlocker[] => {
   if (draft === blockers.includes("Draft")) return blockers;
   return draft ? ["Draft", ...blockers] : blockers.filter((b) => b !== "Draft");
-};
-
-// Pure removal of a pushed pull_request from the cached PR list. The PR list is
-// open-only (the server filters ItemStateFilter.Open), so when a delivery reports
-// a non-open state (merged/closed) the PR must leave the list rather than linger
-// with a stale check badge. Matches the same id / number+repository identity as
-// mergePullRequest. Returns the input unchanged (same reference) when the PR
-// isn't cached, so callers can skip a needless cache write.
-export const removePullRequest = (
-  prs: PullRequestModel[],
-  pushed: PushedPullRequest,
-): PullRequestModel[] => {
-  const index = prs.findIndex((pr) => isSamePullRequest(pr, pushed));
-
-  if (index === -1) return prs;
-
-  return prs.filter((_, i) => i !== index);
 };

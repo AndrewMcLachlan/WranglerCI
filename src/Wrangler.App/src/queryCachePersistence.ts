@@ -10,7 +10,7 @@ import type { StorageLike } from "./routes/settings/-hooks/repositoryFeatures";
 export const QUERY_CACHE_STORAGE_KEY = "wrangler.queryCache";
 
 /** Bump when the persisted shape changes; older snapshots are then discarded. */
-export const QUERY_CACHE_VERSION = 1;
+export const QUERY_CACHE_VERSION = 2;
 
 /** Snapshots older than this are discarded. Matches the gcTime in QUERY_DEFAULTS. */
 export const QUERY_CACHE_MAX_AGE = 24 * 60 * 60 * 1000;

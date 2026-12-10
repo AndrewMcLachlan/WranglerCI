@@ -296,6 +296,41 @@
         }
       }
     },
+    "/pull-requests/statuses": {
+      "post": {
+        "tags": [
+          "Asm.Wrangler.Api"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PullRequestStatuses"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PullRequestStatusModel"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
     "/pull-requests/approve": {
       "post": {
         "tags": [
@@ -1087,6 +1122,15 @@
           "author": {
             "type": "string"
           },
+          "authorIsBot": {
+            "type": "boolean"
+          },
+          "assignees": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "repositoryOwner": {
             "type": "string"
           },
@@ -1191,17 +1235,86 @@
             "items": {
               "$ref": "#/components/schemas/RepositoryRequest"
             }
-          },
-          "authors": {
+          }
+        }
+      },
+      "PullRequestStatuses": {
+        "type": "object",
+        "properties": {
+          "pullRequests": {
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/PullRequestReference"
             }
+          }
+        }
+      },
+      "PullRequestStatusModel": {
+        "required": [
+          "repositoryOwner",
+          "repositoryName",
+          "number",
+          "isOpen",
+          "checkStatus",
+          "unresolvedThreads"
+        ],
+        "type": "object",
+        "properties": {
+          "repositoryOwner": {
+            "type": "string"
           },
-          "mine": {
+          "repositoryName": {
+            "type": "string"
+          },
+          "number": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "isOpen": {
             "type": "boolean"
           },
-          "bots": {
+          "checkStatus": {
+            "$ref": "#/components/schemas/CheckStatus"
+          },
+          "unresolvedThreads": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "reviewDecision": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReviewDecision"
+              }
+            ]
+          },
+          "mergeState": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MergeState"
+              }
+            ]
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MergeBlocker"
+            }
+          },
+          "autoMerge": {
             "type": "boolean"
           }
         }

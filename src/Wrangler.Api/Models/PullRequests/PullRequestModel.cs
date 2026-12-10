@@ -43,6 +43,16 @@ public record PullRequestModel
     public required string Author { get; init; }
 
     /// <summary>
+    /// Whether a bot account, such as Dependabot or Renovate, created the pull request.
+    /// </summary>
+    public bool AuthorIsBot { get; init; }
+
+    /// <summary>
+    /// The logins of the users the pull request is assigned to.
+    /// </summary>
+    public IReadOnlyList<string> Assignees { get; init; } = [];
+
+    /// <summary>
     /// The owner (user or organisation) of the repository.
     /// </summary>
     public required string RepositoryOwner { get; init; }

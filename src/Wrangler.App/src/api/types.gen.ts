@@ -150,6 +150,8 @@ export type PullRequestModel = {
     nodeId: string;
     title: string;
     author: string;
+    authorIsBot?: boolean;
+    assignees?: Array<string>;
     repositoryOwner: string;
     repositoryName: string;
     htmlUrl: string;
@@ -174,9 +176,23 @@ export type PullRequestReference = {
 
 export type PullRequests = {
     repositories?: Array<RepositoryRequest>;
-    authors?: Array<string>;
-    mine?: boolean;
-    bots?: boolean;
+};
+
+export type PullRequestStatuses = {
+    pullRequests?: Array<PullRequestReference>;
+};
+
+export type PullRequestStatusModel = {
+    repositoryOwner: string;
+    repositoryName: string;
+    number: number | string;
+    isOpen: boolean;
+    checkStatus: CheckStatus;
+    unresolvedThreads: number | string;
+    reviewDecision?: null | ReviewDecision;
+    mergeState?: null | MergeState;
+    blockers?: Array<MergeBlocker>;
+    autoMerge?: boolean;
 };
 
 export type Repository = {
@@ -562,6 +578,29 @@ export type PostPullRequestsResponses = {
 };
 
 export type PostPullRequestsResponse = PostPullRequestsResponses[keyof PostPullRequestsResponses];
+
+export type PostPullRequestsStatusesData = {
+    body: PullRequestStatuses;
+    path?: never;
+    query?: never;
+    url: '/pull-requests/statuses';
+};
+
+export type PostPullRequestsStatusesErrors = {
+    /**
+     * Not Found
+     */
+    404: unknown;
+};
+
+export type PostPullRequestsStatusesResponses = {
+    /**
+     * OK
+     */
+    200: Array<PullRequestStatusModel>;
+};
+
+export type PostPullRequestsStatusesResponse = PostPullRequestsStatusesResponses[keyof PostPullRequestsStatusesResponses];
 
 export type PostPullRequestsApproveData = {
     body: ApprovePullRequests;

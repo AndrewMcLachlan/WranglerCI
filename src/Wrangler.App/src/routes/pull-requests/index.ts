@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { PullRequests } from "./-components/PullRequests.tsx";
-import { isPullRequestScope, type PullRequestScope } from "./-hooks/usePullRequests";
+import { isPullRequestScope, type PullRequestScope } from "./-hooks/pullRequestScope";
 
 export const Route = createFileRoute("/pull-requests/")({
   component: PullRequests,

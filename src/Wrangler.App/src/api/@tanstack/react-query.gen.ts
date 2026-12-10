@@ -4,8 +4,8 @@ import { type DefaultError, queryOptions, type UseMutationOptions, useQuery } fr
 import type { AxiosError } from 'axios';
 
 import { client } from '../client.gen';
-import { getMe, getRepositories, getRepositoriesGrouped, getUsersSearch, getWorkflowsForARepository, type Options, postAttention, postGates, postGatesApprove, postPullRequests, postPullRequestsApprove, postPullRequestsAutoMerge, postRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRuns, postWorkflows } from '../sdk.gen';
-import type { GetMeData, GetMeResponse, GetRepositoriesData, GetRepositoriesGroupedData, GetRepositoriesGroupedResponse, GetRepositoriesResponse, GetUsersSearchData, GetUsersSearchResponse, GetWorkflowsForARepositoryData, GetWorkflowsForARepositoryResponse, PostAttentionData, PostAttentionResponse, PostGatesApproveData, PostGatesApproveResponse, PostGatesData, PostGatesResponse, PostPullRequestsApproveData, PostPullRequestsApproveResponse, PostPullRequestsAutoMergeData, PostPullRequestsAutoMergeResponse, PostPullRequestsData, PostPullRequestsResponse, PostRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRunsData, PostRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRunsResponse, PostWorkflowsData, PostWorkflowsResponse } from '../types.gen';
+import { getMe, getRepositories, getRepositoriesGrouped, getUsersSearch, getWorkflowsForARepository, type Options, postAttention, postGates, postGatesApprove, postPullRequests, postPullRequestsApprove, postPullRequestsAutoMerge, postPullRequestsStatuses, postRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRuns, postWorkflows } from '../sdk.gen';
+import type { GetMeData, GetMeResponse, GetRepositoriesData, GetRepositoriesGroupedData, GetRepositoriesGroupedResponse, GetRepositoriesResponse, GetUsersSearchData, GetUsersSearchResponse, GetWorkflowsForARepositoryData, GetWorkflowsForARepositoryResponse, PostAttentionData, PostAttentionResponse, PostGatesApproveData, PostGatesApproveResponse, PostGatesData, PostGatesResponse, PostPullRequestsApproveData, PostPullRequestsApproveResponse, PostPullRequestsAutoMergeData, PostPullRequestsAutoMergeResponse, PostPullRequestsData, PostPullRequestsResponse, PostPullRequestsStatusesData, PostPullRequestsStatusesResponse, PostRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRunsData, PostRepositoriesByOwnerByRepoWorkflowsByWorkflowIdRunsResponse, PostWorkflowsData, PostWorkflowsResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseURL' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -154,6 +154,20 @@ export const postPullRequestsMutation = (options?: Partial<Options<PostPullReque
     const mutationOptions: UseMutationOptions<PostPullRequestsResponse, AxiosError<DefaultError>, Options<PostPullRequestsData>> = {
         mutationFn: async (fnOptions) => {
             const { data } = await postPullRequests({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+export const postPullRequestsStatusesMutation = (options?: Partial<Options<PostPullRequestsStatusesData>>): UseMutationOptions<PostPullRequestsStatusesResponse, AxiosError<DefaultError>, Options<PostPullRequestsStatusesData>> => {
+    const mutationOptions: UseMutationOptions<PostPullRequestsStatusesResponse, AxiosError<DefaultError>, Options<PostPullRequestsStatusesData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await postPullRequestsStatuses({
                 ...options,
                 ...fnOptions,
                 throwOnError: true

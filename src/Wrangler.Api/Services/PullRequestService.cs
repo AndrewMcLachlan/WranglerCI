@@ -17,12 +17,20 @@ namespace Asm.Wrangler.Api.Services;
 public interface IPullRequestService
 {
     /// <summary>
-    /// Retrieves open pull requests from the specified repositories, filtered by author.
+    /// Retrieves open pull requests from the specified repositories.
     /// </summary>
-    /// <param name="request">The repositories and author filters to query.</param>
+    /// <param name="request">The repositories to query.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>The matching open pull requests with their aggregated check statuses.</returns>
     Task<IEnumerable<PullRequestModel>> GetPullRequestsAsync(PullRequests request, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Retrieves the current status of specific pull requests.
+    /// </summary>
+    /// <param name="request">The pull requests to report on.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The status of each pull request GitHub could report, open or not.</returns>
+    Task<IEnumerable<PullRequestStatusModel>> GetPullRequestStatusesAsync(PullRequestStatuses request, CancellationToken cancellationToken);
 
     /// <summary>
     /// Merges the specified pull requests, approving each first where the current user's approval is needed and allowed.
@@ -54,13 +62,27 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
 
     private readonly SemaphoreSlim _gate = new(8);
 
+    private readonly SemaphoreSlim _statusGate = new(8);
+
+    private string? Viewer => httpContextAccessor.HttpContext?.Session.GetString(SessionKeys.User);
+
     public async Task<IEnumerable<PullRequestModel>> GetPullRequestsAsync(PullRequests request, CancellationToken cancellationToken)
     {
-        var viewer = httpContextAccessor.HttpContext?.Session.GetString(SessionKeys.User);
-        if (request.Mine && !request.Bots && viewer is null) return [];
+        var tasks = request.Repositories.Select(repo => GetRepoPullRequestsAsync(repo.Owner, repo.Name, cancellationToken));
 
-        var filter = request.Bots ? PullRequestFilter.Bots : request.Mine ? PullRequestFilter.Mine(viewer!) : PullRequestFilter.ByAuthors(request.Authors);
-        var tasks = request.Repositories.Select(repo => GetRepoPullRequestsAsync(repo.Owner, repo.Name, filter, cancellationToken));
+        var results = await Task.WhenAll(tasks);
+
+        return results.SelectMany(r => r);
+    }
+
+    public async Task<IEnumerable<PullRequestStatusModel>> GetPullRequestStatusesAsync(PullRequestStatuses request, CancellationToken cancellationToken)
+    {
+        var viewer = Viewer;
+        var tasks = request.PullRequests.GroupBy(pr => (pr.Owner, pr.Repo)).Select(async group =>
+        {
+            var (nodes, _) = await ReadStatusesAsync(group.Key.Owner, group.Key.Repo, [.. group.Select(pr => pr.Number).Distinct()], cancellationToken);
+            return nodes.Values.Select(node => ToStatusModel(group.Key.Owner, group.Key.Repo, node, viewer));
+        });
 
         var results = await Task.WhenAll(tasks);
 
@@ -164,38 +186,33 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
         return null;
     }
 
-    private async Task<IEnumerable<PullRequestModel>> GetRepoPullRequestsAsync(string owner, string repo, PullRequestFilter filter, CancellationToken cancellationToken)
+    private async Task<IEnumerable<PullRequestModel>> GetRepoPullRequestsAsync(string owner, string repo, CancellationToken cancellationToken)
     {
         var pullsVersion = await versions.GetVersionAsync(owner, repo, RepoDataKind.Pulls, cancellationToken);
         var checksVersion = await versions.GetVersionAsync(owner, repo, RepoDataKind.Checks, cancellationToken);
-        var cacheKey = cacheKeyService.GetCacheKey($"gh:pulls:{owner}/{repo}:p{pullsVersion}:c{checksVersion}:{filter.CacheKey}");
+        var cacheKey = cacheKeyService.GetCacheKey($"gh:open-pulls:{owner}/{repo}:p{pullsVersion}:c{checksVersion}");
 
         var cached = await TryGetFromCache<PullRequestModel>(cacheKey, cancellationToken);
         if (cached is not null) return cached;
 
-        var (pullRequests, statusesRead) = await FetchRepoPullRequestsAsync(owner, repo, filter, cancellationToken);
+        var (pullRequests, statusesRead) = await FetchRepoPullRequestsAsync(owner, repo, cancellationToken);
         if (statusesRead) await TryCache(cacheKey, pullRequests, cancellationToken, PullRequestCacheLifetime);
         return pullRequests;
     }
 
-    private async Task<(List<PullRequestModel> PullRequests, bool StatusesRead)> FetchRepoPullRequestsAsync(string owner, string repo, PullRequestFilter filter, CancellationToken cancellationToken)
+    private async Task<(List<PullRequestModel> PullRequests, bool StatusesRead)> FetchRepoPullRequestsAsync(string owner, string repo, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
             await Jitter(cancellationToken);
-            var prs = await OctoCall(() => gitHubClient.PullRequest.GetAllForRepository(owner, repo, new PullRequestRequest { State = ItemStateFilter.Open }), cancellationToken);
+            var prs = await OctoCall(() => gitHubClient.PullRequest.GetAllForRepository(owner, repo, new PullRequestRequest { State = ItemStateFilter.Open }, new ApiOptions { PageSize = 100 }), cancellationToken);
+            var (nodes, allRead) = await ReadStatusesAsync(owner, repo, [.. prs.Select(pr => pr.Number)], cancellationToken);
+            var viewer = Viewer;
 
-            var filtered = prs.Where(pr => filter.Matches(pr.User.Login, pr.User.Type == AccountType.Bot, [.. (pr.Assignees ?? []).Select(a => a.Login)])).ToList();
-            if (filtered.Count == 0) return ([], true);
-
-            var statuses = await GetPullRequestStatusesAsync(owner, repo, cancellationToken);
-            var viewer = httpContextAccessor.HttpContext?.Session.GetString(SessionKeys.User);
-
-            return (filtered.Select(pr =>
+            return (prs.Select(pr =>
             {
-                var status = statuses?.GetValueOrDefault(pr.Number);
-                var isOwn = String.Equals(pr.User.Login, viewer, StringComparison.OrdinalIgnoreCase);
+                var status = nodes.GetValueOrDefault(pr.Number)?.ToStatus();
 
                 return new PullRequestModel
                 {
@@ -204,6 +221,8 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
                     NodeId = pr.NodeId,
                     Title = pr.Title,
                     Author = pr.User.Login,
+                    AuthorIsBot = pr.User.Type == AccountType.Bot,
+                    Assignees = [.. (pr.Assignees ?? []).Select(a => a.Login)],
                     RepositoryOwner = owner,
                     RepositoryName = repo,
                     HtmlUrl = pr.HtmlUrl,
@@ -215,11 +234,11 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
                     UnresolvedThreads = status?.UnresolvedThreads,
                     ReviewDecision = status?.ReviewDecision,
                     MergeState = status?.MergeState,
-                    Blockers = MergeBlockers.For(status?.MergeState, status?.ReviewDecision, status?.UnresolvedThreads ?? 0, isOwn, pr.Draft),
+                    Blockers = MergeBlockers.For(status?.MergeState, status?.ReviewDecision, status?.UnresolvedThreads ?? 0, IsViewer(pr.User.Login, viewer), pr.Draft),
                     AutoMerge = status?.AutoMerge ?? false,
                     Labels = [.. pr.Labels.Select(l => new PullRequestLabel { Name = l.Name, Color = l.Color })],
                 };
-            }).ToList(), statuses is not null);
+            }).ToList(), allRead);
         }
         finally
         {
@@ -227,29 +246,55 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
         }
     }
 
-    private async Task<IReadOnlyDictionary<int, PullRequestStatus>?> GetPullRequestStatusesAsync(string owner, string repo, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads the status of each pull request, in parallel batches. A batch that fails is left out and <c>AllRead</c> is <see langword="false"/>.
+    /// </summary>
+    private async Task<(IReadOnlyDictionary<int, PullRequestStatusNode> Nodes, bool AllRead)> ReadStatusesAsync(string owner, string repo, IReadOnlyList<int> numbers, CancellationToken cancellationToken)
     {
-        try
+        var batches = await Task.WhenAll(numbers.Chunk(PullRequestStatusResponse.MaxPullRequests).Select(async batch =>
         {
-            Dictionary<int, PullRequestStatus> statuses = [];
-            string? cursor = null;
-            do
+            await _statusGate.WaitAsync(cancellationToken);
+            try
             {
-                var body = new { query = PullRequestStatusResponse.Query, variables = new Dictionary<string, object?> { ["owner"] = owner, ["name"] = repo, ["cursor"] = cursor } };
+                var body = new { query = PullRequestStatusResponse.Query(batch), variables = new Dictionary<string, object?> { ["owner"] = owner, ["name"] = repo } };
                 var response = await OctoCall(() => gitHubClient.Connection.Post<PullRequestStatusResponse>(GraphQLUri, body, "application/json", "application/json"), cancellationToken);
-                foreach (var (number, status) in response.Body?.ByNumber() ?? new Dictionary<int, PullRequestStatus>()) statuses[number] = status;
-                cursor = response.Body?.NextCursor;
+                return response.Body?.ByNumber();
             }
-            while (cursor is not null);
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Could not read pull request statuses for {Owner}/{Repo}", owner, repo);
+                return null;
+            }
+            finally
+            {
+                _statusGate.Release();
+            }
+        }));
 
-            return statuses;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(ex, "Could not read pull request statuses for {Owner}/{Repo}", owner, repo);
-            return null;
-        }
+        var nodes = batches.OfType<IReadOnlyDictionary<int, PullRequestStatusNode>>().SelectMany(b => b).ToDictionary();
+        return (nodes, numbers.All(nodes.ContainsKey));
     }
+
+    internal static PullRequestStatusModel ToStatusModel(string owner, string repo, PullRequestStatusNode node, string? viewer)
+    {
+        var status = node.ToStatus();
+
+        return new PullRequestStatusModel
+        {
+            RepositoryOwner = owner,
+            RepositoryName = repo,
+            Number = node.Number,
+            IsOpen = node.State == "OPEN",
+            CheckStatus = status.CheckStatus,
+            UnresolvedThreads = status.UnresolvedThreads,
+            ReviewDecision = status.ReviewDecision,
+            MergeState = status.MergeState,
+            Blockers = MergeBlockers.For(status.MergeState, status.ReviewDecision, status.UnresolvedThreads, IsViewer(node.Author?.Login, viewer), node.IsDraft),
+            AutoMerge = status.AutoMerge,
+        };
+    }
+
+    private static bool IsViewer(string? login, string? viewer) => String.Equals(login, viewer, StringComparison.OrdinalIgnoreCase);
 
     private async Task<PullRequestStatusNode?> GetMergeContextAsync(string owner, string repo, int number, CancellationToken cancellationToken)
     {
@@ -258,13 +303,8 @@ internal class PullRequestService(IGitHubClient gitHubClient, IDistributedCache 
         return response.Body?.Data?.Repository?.PullRequest;
     }
 
-    private bool NeedsApproval(PullRequestStatusNode? pullRequest)
-    {
-        var viewer = httpContextAccessor.HttpContext?.Session.GetString(SessionKeys.User);
-        var isOwn = String.Equals(pullRequest?.Author?.Login, viewer, StringComparison.OrdinalIgnoreCase);
-
-        return MergeBlockers.NeedsApproval(pullRequest?.ToStatus().ReviewDecision, isOwn);
-    }
+    private bool NeedsApproval(PullRequestStatusNode? pullRequest) =>
+        MergeBlockers.NeedsApproval(pullRequest?.ToStatus().ReviewDecision, IsViewer(pullRequest?.Author?.Login, Viewer));
 
     private Task ApproveAsync(string owner, string repo, int number, CancellationToken cancellationToken) =>
         OctoCall(() => gitHubClient.PullRequest.Review.Create(owner, repo, number, new PullRequestReviewCreate

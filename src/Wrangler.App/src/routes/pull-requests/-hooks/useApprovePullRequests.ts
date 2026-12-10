@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { toast } from "react-toastify";
 import { postPullRequestsApprove, type ApprovalResult } from "../../../api";
 
@@ -7,8 +7,6 @@ interface UseApprovePullRequestsOptions {
 }
 
 export const useApprovePullRequests = (options?: UseApprovePullRequestsOptions) => {
-
-  const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: async (pullRequests: { owner: string; repo: string; number: number | string }[]) => {
@@ -20,9 +18,6 @@ export const useApprovePullRequests = (options?: UseApprovePullRequestsOptions) 
       return result.data;
     },
     onSuccess: (data) => {
-      queryClient.invalidateQueries({
-        queryKey: ["pullRequests"],
-      });
       options?.onResults?.(data as ApprovalResult[]);
     },
     onError: (error) => {

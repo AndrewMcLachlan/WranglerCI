@@ -81,6 +81,39 @@ public class WebhookProcessingResilienceTests
         Assert.Equal("requested", broadcaster.LastAction);
     }
 
+    // The commit is what matches a check to its pull requests, so the list can refresh only those.
+    [Fact]
+    public async Task Check_run_is_broadcast_with_its_commit()
+    {
+        var broadcaster = new RecordingBroadcaster();
+        var processor = Processor(claim: () => true, broadcaster: broadcaster);
+        var evt = WithRepo(New<Octokit.Webhooks.Events.CheckRun.CheckRunCompletedEvent>());
+        var checkRun = New<Octokit.Webhooks.Models.CheckRunEvent.CheckRun>();
+        Set(checkRun, "HeadSha", "abc123");
+        Set(evt, "CheckRun", checkRun);
+
+        await processor.ProcessWebhookAsync(new WebhookHeaders { Event = "check_run", Delivery = "delivery-4" }, evt, TestContext.Current.CancellationToken);
+
+        Assert.Equal("check_run", broadcaster.Last?.Type);
+        Assert.Equal("abc123", broadcaster.Last?.HeadSha);
+    }
+
+    [Fact]
+    public async Task Submitted_review_is_broadcast_with_its_pull_request()
+    {
+        var broadcaster = new RecordingBroadcaster();
+        var processor = Processor(claim: () => true, broadcaster: broadcaster);
+        var evt = WithRepo(New<Octokit.Webhooks.Events.PullRequestReview.PullRequestReviewSubmittedEvent>());
+        var pullRequest = New<SimplePullRequest>();
+        Set(pullRequest, "Number", 17L);
+        Set(evt, "PullRequest", pullRequest);
+
+        await processor.ProcessWebhookAsync(new WebhookHeaders { Event = "pull_request_review", Delivery = "delivery-5" }, evt, TestContext.Current.CancellationToken);
+
+        Assert.Equal("pull_request_review", broadcaster.Last?.Type);
+        Assert.Equal(17, broadcaster.Last?.PullRequestNumber);
+    }
+
     [Fact]
     public async Task Deployment_review_invalidates_the_repo_gates()
     {
@@ -168,9 +201,10 @@ public class WebhookProcessingResilienceTests
         return evt;
     }
 
-    private static DeploymentReviewEvent DeploymentReviewEvent()
+    private static DeploymentReviewEvent DeploymentReviewEvent() => WithRepo(New<DeploymentReviewRequestedEvent>());
+
+    private static T WithRepo<T>(T evt) where T : WebhookEvent
     {
-        var evt = New<DeploymentReviewRequestedEvent>();
         var owner = New<User>();
         Set(owner, "Login", "owner");
         var repo = New<Repository>();
@@ -210,6 +244,7 @@ public class WebhookProcessingResilienceTests
     private sealed class RecordingBroadcaster : IEventBroadcaster
     {
         public bool Published { get; private set; }
+        public GitHubEvent? Last { get; private set; }
         public string? LastType { get; private set; }
         public string? LastOwner { get; private set; }
         public string? LastRepo { get; private set; }
@@ -217,6 +252,7 @@ public class WebhookProcessingResilienceTests
         public void Publish(GitHubEvent evt)
         {
             Published = true;
+            Last = evt;
             LastType = evt.Type;
             LastOwner = evt.Owner;
             LastRepo = evt.Repo;
