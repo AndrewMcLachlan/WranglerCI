@@ -1,71 +1,64 @@
 import { Badge, DataGrid, type ColumnDef } from "@andrewmclachlan/moo-ds";
 import { DateTime } from "luxon";
 import type { RepositoryModel, WorkflowModel, WorkflowRunModel } from "../../../../api";
+import { useWorkflows } from "../../-hooks/useWorkflows";
+import { RefreshFailed } from "../shared/RefreshFailed";
+import { BranchBadge } from "../shared/BranchBadge";
+import { runStatusClassName, runStatusLabel } from "../shared/runStatus";
 
 interface WorkflowRunItem {
   repo: RepositoryModel;
   workflow: WorkflowModel;
   run: WorkflowRunModel;
 }
-import { useWorkflows } from "../../-hooks/useWorkflows";
-import { RefreshFailed } from "../shared/RefreshFailed";
-import { BranchBadge } from "../shared/BranchBadge";
-import { statusClassName } from "../shared/StatusIndicator";
 
-const formatter = new Intl.RelativeTimeFormat(navigator.language, { style: "long" });
+const relative = (iso: string) => DateTime.fromISO(iso).toRelative({ style: "long" }) ?? "just now";
+const exact = (iso: string) => DateTime.fromISO(iso).toFormat("yyyy-MM-dd HH:mm:ss");
+
+const RunCell: React.FC<{ item: WorkflowRunItem }> = ({ item: { repo, workflow, run } }) => (
+  <div className="run-cell">
+    <span className="run-state" data-state={runStatusClassName(run)} hidden />
+    <a className="run-title" href={run.htmlUrl} target="_blank" rel="noopener noreferrer">{workflow.name}</a>
+    <div className="run-context">
+      <a className="run-repository" href={repo.htmlUrl!} target="_blank" rel="noopener noreferrer"><span className="run-muted">{repo.owner} /</span> {repo.name}</a>
+      <span className="run-muted">#{run.runNumber}</span>
+      <BranchBadge run={run} workflow={workflow} className="branch" />
+    </div>
+  </div>
+);
+
+const UpdatedCell: React.FC<{ run: WorkflowRunModel }> = ({ run }) => (
+  <div className="run-cell">
+    <span title={exact(run.updatedAt)}>{relative(run.updatedAt)}</span>
+    <span className="run-muted" title={exact(run.createdAt)}>started {relative(run.createdAt)}</span>
+  </div>
+);
 
 const columns: ColumnDef<WorkflowRunItem>[] = [
   {
-    field: (item) => item.run.workflowStatus,
+    field: (item) => item.workflow.name,
+    id: "run",
+    header: "Run",
+    cell: ({ row }) => <RunCell item={row} />,
+    enableSorting: true,
+  },
+  {
+    field: (item) => runStatusLabel(item.run),
     id: "status",
     header: "Status",
-    cell: ({ row }) => <Badge className={statusClassName(row.run.workflowStatus)}>{row.run.conclusion || row.run.status}</Badge>,
-    enableSorting: true,
-  },
-  {
-    field: (item) => item.workflow.name,
-    id: "workflow",
-    header: "Workflow",
-    enableSorting: true,
-  },
-  {
-    field: (item) => item.run.headBranch,
-    id: "branch",
-    header: "Branch",
-    cell: ({ row }) => <BranchBadge run={row.run} workflow={row.workflow} />,
+    cell: ({ row }) => <Badge className={runStatusClassName(row.run)}>{runStatusLabel(row.run)}</Badge>,
     enableSorting: true,
   },
   {
     field: (item) => item.run.updatedAt,
-    id: "run",
-    header: "Run",
-    cell: ({ row }) => {
-      const updatedAt = DateTime.fromISO(row.run.updatedAt!);
-      const timeAgo = updatedAt.toRelative({ style: "long" }) || formatter.format(0, "seconds");
-      return <span title={updatedAt.toFormat("yyyy-MM-dd HH:mm:ss")}>{timeAgo}</span>;
-    },
+    id: "updated",
+    header: "Updated",
+    cell: ({ row }) => <UpdatedCell run={row.run} />,
     enableSorting: true,
-  },
-  {
-    field: (item) => item.repo.owner,
-    id: "owner",
-    header: "Owner",
-    enableSorting: true,
-  },
-  {
-    field: (item) => item.repo.name,
-    id: "repository",
-    header: "Repository",
-    cell: ({ row }) => <a href={row.repo.htmlUrl!} target="_blank" rel="noopener noreferrer">{row.repo.name}</a>,
-    enableSorting: true,
-  },
-  {
-    id: "actions",
-    header: "",
-    cell: ({ row }) => <a href={row.run.htmlUrl} target="_blank" rel="noopener noreferrer">View Run</a>,
-    enableSorting: false,
   },
 ];
+
+const byMostRecent = (a: WorkflowRunItem, b: WorkflowRunItem) => b.run.updatedAt.localeCompare(a.run.updatedAt);
 
 export const List = () => {
 
@@ -79,7 +72,7 @@ export const List = () => {
         run,
       })) ?? []
     ) ?? []
-  );
+  ).sort(byMostRecent);
 
   const showLoading = isLoading && list.length === 0;
 

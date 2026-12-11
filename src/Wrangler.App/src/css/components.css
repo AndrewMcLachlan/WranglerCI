@@ -27,5 +27,6 @@
 
 @import "./components/pull-request-table.css";
 @import "./components/pull-requests.css";
+@import "./components/workflow-run-table.css";
 @import "./components/settings.css";
 @import "./components/repository-select-list.css";
