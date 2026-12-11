@@ -40,7 +40,6 @@
         }
 
         .nav {
-            flex: 250px 0 1;
             flex-direction: column;
             flex-wrap: nowrap;
             min-width: auto;
