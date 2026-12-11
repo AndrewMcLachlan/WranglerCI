@@ -1,0 +1,51 @@
+@scope (.workflow-run-table) {
+    tr {
+        &:has(.run-state[data-state="green"]) { --run-state-colour: #6bcc6b; }
+        &:has(.run-state[data-state="red"]) { --run-state-colour: #ff6b6b; }
+        &:has(.run-state[data-state="running"]) { --run-state-colour: cornflowerblue; }
+        &:has(.run-state[data-state="waiting"]) { --run-state-colour: #e8a44a; }
+        &:has(.run-state[data-state="grey"]) { --run-state-colour: #9ea3a8; }
+    }
+
+    td:first-child {
+        box-shadow: inset 3px 0 0 var(--run-state-colour, transparent);
+    }
+
+    .run-cell {
+        display: flex;
+        flex-direction: column;
+        gap: 0.15rem;
+        min-width: 0;
+    }
+
+    .run-title {
+        color: inherit;
+        font-weight: 500;
+
+        &:hover {
+            color: var(--primary);
+        }
+    }
+
+    .run-context {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.15rem 0.9rem;
+        font-size: 0.8rem;
+        color: rgba(255, 255, 255, 0.6);
+    }
+
+    .run-repository {
+        color: inherit;
+
+        &:hover {
+            color: var(--primary);
+        }
+    }
+
+    .run-muted {
+        color: rgba(255, 255, 255, 0.45);
+        font-size: 0.8rem;
+    }
+}
